@@ -3,6 +3,7 @@
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import FeeHistogram from '$lib/components/FeeHistogram.svelte';
   import MempoolTable from '$lib/components/MempoolTable.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import {
     feeStats,
     feeTextColor,
@@ -70,11 +71,19 @@
       clearInterval(clockTimer);
     };
   });
+  let mempoolDescription = $derived.by(() => {
+    if (stats && stats.count > 0) {
+      return `Live Scruple (XSL / ℈) mempool: ${formatCount(stats.count)} unconfirmed transaction${stats.count === 1 ? '' : 's'} (${formatBytes(stats.bytes)}). Inspect fee-rate distribution and FSS-RBF fee guidance.`;
+    }
+    return 'Inspect unconfirmed Scruple (XSL / ℈) transactions, fee-rate distribution, and FSS-RBF fee guidance in the live mempool on Scruple Explorer.';
+  });
 </script>
 
-<svelte:head>
-  <title>Mempool — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title="Mempool — Scruple Explorer"
+  description={mempoolDescription}
+  path={withBase('/mempool')}
+/>
 
 <section class="container section">
   <div class="page-head">

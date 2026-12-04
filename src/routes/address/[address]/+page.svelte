@@ -3,6 +3,7 @@
   import Amount from '$lib/components/Amount.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import HashLink from '$lib/components/HashLink.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import {
     formatCount,
     formatFeeNumber,
@@ -31,11 +32,25 @@
   function refresh() {
     location.reload();
   }
+  let pageTitle = $derived(
+    address ? `Address ${shortAddress(address.address)} — Scruple Explorer` : 'Address — Scruple Explorer'
+  );
+  let pageDescription = $derived.by(() => {
+    if (!address) {
+      return 'Inspect Scruple (XSL / ℈) Bech32m addresses, balances, UTXOs, and transaction history on Scruple Explorer.';
+    }
+    const kind = address.version === 2 ? 'M-of-N SQIsign multisig' : 'single-key SQIsign';
+    const bal = address.balance != null ? ` · Balance ${formatXsl(address.balance)}` : '';
+    return `Scruple ${kind} address ${shortAddress(address.address)}${bal} · ${formatCount(utxos.length)} UTXO${utxos.length === 1 ? '' : 's'} · ${formatCount(history.length)} transaction${history.length === 1 ? '' : 's'}. Inspect on Scruple Explorer.`;
+  });
 </script>
 
-<svelte:head>
-  <title>{address ? shortAddress(address.address) : 'Address'} — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title={pageTitle}
+  description={pageDescription}
+  path={address ? withBase(`/address/${address.address}`) : null}
+  noindex={Boolean(error)}
+/>
 
 <section class="container section">
   {#if error}

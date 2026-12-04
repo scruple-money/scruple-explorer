@@ -29,6 +29,13 @@ export function getConfig() {
   };
 }
 
+/** Canonical public origin used for Open Graph, canonical links, and sitemaps. */
+export function getSiteOrigin() {
+  const configured = (env.SCRUPLE_SITE_URL || env.ORIGIN || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  return 'https://explorer.scruple.money';
+}
+
 /** Safe configuration summary for pages and APIs. */
 export function publicConfig() {
   const config = getConfig();

@@ -1,5 +1,7 @@
 <script>
   import HashLink from '$lib/components/HashLink.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
+  import { withBase } from '$lib/paths.js';
   import { formatCount, formatXsl } from '$lib/format.js';
 
   let { data } = $props();
@@ -8,9 +10,11 @@
   let config = $derived(data.config);
 </script>
 
-<svelte:head>
-  <title>About & setup — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title="About — Scruple Explorer"
+  description="About Scruple Explorer: self-hosted block explorer for the Scruple (XSL / ℈) post-quantum UTXO blockchain with live node telemetry and server-side JSON-RPC."
+  path={withBase('/about')}
+/>
 
 <section class="container section">
   <div class="eyebrow">About · XSL / ℈</div>

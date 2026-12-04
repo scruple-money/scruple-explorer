@@ -1,13 +1,17 @@
 <script>
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import { withBase } from '$lib/paths.js';
 
   let { data } = $props();
 </script>
 
-<svelte:head>
-  <title>Search — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title={data.query ? `Search “${data.query}” — Scruple Explorer` : 'Search — Scruple Explorer'}
+  description="Search the Scruple (XSL / ℈) blockchain by block height, block hash, transaction ID, or Bech32m address."
+  path={withBase('/search')}
+  noindex={true}
+/>
 
 <section class="container section">
   <div class="eyebrow">Search · XSL</div>

@@ -5,6 +5,7 @@
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import HashLink from '$lib/components/HashLink.svelte';
   import TxTable from '$lib/components/TxTable.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import {
     feeColor,
     feeTextColor,
@@ -45,11 +46,21 @@
   function refresh() {
     location.reload();
   }
+  let pageTitle = $derived(meta ? `Block #${formatCount(meta.height)} — Scruple Explorer` : 'Block — Scruple Explorer');
+  let pageDescription = $derived.by(() => {
+    if (meta && block) {
+      return `Scruple block #${formatCount(meta.height)} (${block.tx_count} tx, ${formatBytes(meta.size)}): inspect transactions, 1 XSL coinbase reward, SQIsign authorisations, and header metadata on Scruple Explorer.`;
+    }
+    return 'Inspect block headers, transactions, RandomX proof of work, and SQIsign authorisations on the Scruple (XSL / ℈) post-quantum UTXO blockchain.';
+  });
 </script>
 
-<svelte:head>
-  <title>{meta ? `Block #${meta.height}` : 'Block'} — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title={pageTitle}
+  description={pageDescription}
+  path={meta ? withBase(`/block/${meta.height}`) : null}
+  noindex={Boolean(error)}
+/>
 
 <section class="container section">
   {#if error}

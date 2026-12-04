@@ -5,6 +5,8 @@
   import BlockTimeChart from '$lib/components/BlockTimeChart.svelte';
   import Age from '$lib/components/Age.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
+  import { base } from '$app/paths';
   import {
     feeTextColor,
     formatBytes,
@@ -100,11 +102,50 @@
       clearInterval(clockTimer);
     };
   });
+  let isTestnet = $derived(base === '/testnet' || dashboard?.info?.network === 'testnet');
+  let homeTitle = $derived(
+    isTestnet
+      ? 'Scruple Testnet Explorer — Live XSL Blockchain Explorer (℈)'
+      : 'Scruple Explorer — Live XSL Blockchain Explorer (℈)'
+  );
+  let homeDescription = $derived.by(() => {
+    const net = isTestnet ? 'Scruple testnet' : 'Scruple (XSL / ℈)';
+    const height = dashboard?.info?.height;
+    if (height != null) {
+      return `Live ${net} post-quantum UTXO block explorer. Inspect blocks up to height #${formatCount(height)}, SQIsign transactions, Bech32m addresses, and the mempool in real time.`;
+    }
+    return `Live ${net} post-quantum UTXO block explorer. Browse blocks, SQIsign transactions, Bech32m addresses, fee rates, and the mempool in real time.`;
+  });
+  let homeJsonLd = $derived.by(() => {
+    const origin = (data.siteOrigin || 'https://explorer.scruple.money').replace(/\/+$/, '');
+    const rootUrl = `${origin}${base || '/'}`;
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: isTestnet ? 'Scruple Testnet Explorer' : 'Scruple Explorer',
+      url: rootUrl,
+      description: homeDescription,
+      publisher: {
+        '@type': 'Organization',
+        name: 'Scruple',
+        url: 'https://scruple.money/',
+        logo: `${origin}${base}/icon-512.png`
+      },
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${origin}${withBase('/search')}?q={search_term_string}`,
+        'query-input': 'required name=search_term_string'
+      }
+    };
+  });
 </script>
 
-<svelte:head>
-  <title>Scruple Explorer — ℈ XSL</title>
-</svelte:head>
+<SeoHead
+  title={homeTitle}
+  description={homeDescription}
+  path={base || '/'}
+  jsonLd={homeJsonLd}
+/>
 
 <section class="container home-top">
   {#if error && !dashboard}

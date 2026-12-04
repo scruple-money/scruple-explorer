@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import BlocksTable from '$lib/components/BlocksTable.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import { formatCount } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
 
@@ -68,9 +69,11 @@
   });
 </script>
 
-<svelte:head>
-  <title>Blocks — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title="Blocks — Scruple Explorer"
+  description="Browse recent Scruple (XSL / ℈) blocks — 5-minute RandomX proof-of-work intervals with fixed 1 XSL block subsidy and per-block LWMA difficulty."
+  path={withBase('/blocks')}
+/>
 
 <section class="container section">
   <div class="page-head">

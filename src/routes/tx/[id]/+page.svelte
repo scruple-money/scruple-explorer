@@ -6,6 +6,7 @@
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import HashLink from '$lib/components/HashLink.svelte';
   import TxFlow from '$lib/components/TxFlow.svelte';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import {
     feeTextColor,
     formatBytes,
@@ -68,11 +69,34 @@
     }, 30_000);
     return () => clearInterval(timer);
   });
+  let pageTitle = $derived(
+    tx ? `Transaction ${tx.txid.slice(0, 12)}… — Scruple Explorer` : 'Transaction — Scruple Explorer'
+  );
+  let pageDescription = $derived.by(() => {
+    if (!tx) {
+      return 'Inspect Scruple (XSL / ℈) post-quantum SQIsign transactions, inputs, outputs, fees, and confirmation status on Scruple Explorer.';
+    }
+    const state =
+      confirmed && tx.block_height != null
+        ? `Confirmed in block #${formatCount(tx.block_height)}`
+        : mempool
+          ? 'Unconfirmed in mempool'
+          : 'Scruple transaction';
+    const ioSummary =
+      inputs.length || outputs.length
+        ? ` · ${inputs.length} input${inputs.length === 1 ? '' : 's'}, ${outputs.length} output${outputs.length === 1 ? '' : 's'}`
+        : '';
+    const sizeSummary = tx.size != null ? ` · ${formatBytes(tx.size)}` : '';
+    return `${state}${ioSummary}${sizeSummary}. View full SQIsign transaction details and UTXO flow for ${tx.txid.slice(0, 16)}… on Scruple Explorer.`;
+  });
 </script>
 
-<svelte:head>
-  <title>{tx ? `Transaction ${tx.txid.slice(0, 12)}…` : 'Transaction'} — Scruple Explorer</title>
-</svelte:head>
+<SeoHead
+  title={pageTitle}
+  description={pageDescription}
+  path={tx ? withBase(`/tx/${tx.txid}`) : null}
+  noindex={Boolean(error && !detail)}
+/>
 
 <section class="container section">
   {#if error && !detail}

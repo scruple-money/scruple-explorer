@@ -1,7 +1,14 @@
 <script>
   import { page } from '$app/state';
+  import SeoHead from '$lib/components/SeoHead.svelte';
   import { withBase } from '$lib/paths.js';
 </script>
+
+<SeoHead
+  title={`Error ${page.status} — Scruple Explorer`}
+  description="The requested Scruple Explorer resource could not be found or is temporarily unavailable."
+  noindex={true}
+/>
 
 <section class="container section">
   <div class="eyebrow">Error {page.status}</div>

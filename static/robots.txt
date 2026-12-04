@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /search
+Disallow: /testnet/api/
+Disallow: /testnet/search
+
+Sitemap: https://explorer.scruple.money/sitemap.xml

@@ -1,0 +1,26 @@
+{
+  "name": "Scruple Explorer — XSL Block Explorer",
+  "short_name": "Scruple Explorer",
+  "description": "Live block explorer for the Scruple (XSL / ℈) post-quantum UTXO chain.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0a0c11",
+  "theme_color": "#0a0c11",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "scruple-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
