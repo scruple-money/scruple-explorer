@@ -177,6 +177,12 @@ PORT=3000 node build/index.js</pre>
     Scruple is experimental software. This explorer is a read-only view of a node's RPC; it
     never signs transactions and never holds keys.
   </p>
+
+  <p class="note mt-3">
+    Learn how to build and operate a node in the
+    <a href="https://docs.scruple.money" target="_blank" rel="noreferrer">documentation</a>, or read
+    the project overview at <a href="https://scruple.money" target="_blank" rel="noreferrer">scruple.money</a>.
+  </p>
 </section>
 
 <style>

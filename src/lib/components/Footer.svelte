@@ -35,6 +35,7 @@
         <div>
           <p class="head">Scruple</p>
           <a href="https://scruple.money" target="_blank" rel="noreferrer">Website ↗</a>
+          <a href="https://docs.scruple.money" target="_blank" rel="noreferrer">Documentation ↗</a>
           <a href="https://scruple.money/spec/" target="_blank" rel="noreferrer">Protocol spec ↗</a>
           <a href="https://scruple.money/whitepaper/" target="_blank" rel="noreferrer">Whitepaper ↗</a>
           <a href="https://github.com/scruple-money" target="_blank" rel="noreferrer">GitHub ↗</a>

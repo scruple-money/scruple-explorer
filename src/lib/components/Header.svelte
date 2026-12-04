@@ -14,7 +14,9 @@
     { href: '/', label: 'Dashboard', icon: 'gauge' },
     { href: '/blocks', label: 'Blocks', icon: 'blocks' },
     { href: '/mempool', label: 'Mempool', icon: 'mempool' },
-    { href: '/about', label: 'About', icon: 'info' }
+    { href: '/about', label: 'About', icon: 'info' },
+    { href: 'https://docs.scruple.money', label: 'Documentation', icon: 'docs', external: true },
+    { href: 'https://scruple.money', label: 'Website', icon: 'globe', external: true }
   ];
 
   let path = $derived(page.url.pathname);
@@ -66,10 +68,13 @@
     <nav class="nav" aria-label="Primary">
       {#each links as link}
         <a
-          href={withBase(link.href)}
-          class:active={isActive(link.href)}
-          aria-current={isActive(link.href) ? 'page' : undefined}
-          aria-label={link.label}
+          href={link.external ? link.href : withBase(link.href)}
+          class:active={!link.external && isActive(link.href)}
+          class:external={link.external}
+          target={link.external ? '_blank' : undefined}
+          rel={link.external ? 'noopener noreferrer' : undefined}
+          aria-current={!link.external && isActive(link.href) ? 'page' : undefined}
+          aria-label={link.external ? `${link.label} (opens in a new tab)` : link.label}
           title={link.label}
         >
           {#if link.icon === 'gauge'}
@@ -87,6 +92,16 @@
           {:else if link.icon === 'mempool'}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
               <path d="M3 8h13l-3-3M21 16H8l3 3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          {:else if link.icon === 'docs'}
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 1 5 17.5z" stroke-linejoin="round" />
+              <path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H19M9 6h6M9 9h6" stroke-linecap="round" />
+            </svg>
+          {:else if link.icon === 'globe'}
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z" stroke-linecap="round" />
             </svg>
           {:else}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -163,8 +178,14 @@
       </form>
       <nav aria-label="Mobile">
         {#each links as link}
-          <a href={withBase(link.href)} class:active={isActive(link.href)} onclick={close}>
-            {link.label}
+          <a
+            href={link.external ? link.href : withBase(link.href)}
+            class:active={!link.external && isActive(link.href)}
+            target={link.external ? '_blank' : undefined}
+            rel={link.external ? 'noopener noreferrer' : undefined}
+            onclick={close}
+          >
+            {link.label}{#if link.external}<span class="ext" aria-hidden="true">↗</span>{/if}
           </a>
         {/each}
       </nav>
@@ -273,6 +294,7 @@
   }
 
   .nav a {
+    position: relative;
     display: grid;
     place-items: center;
     width: 40px;
@@ -280,6 +302,17 @@
     border-radius: 4px;
     color: var(--ink-2);
     transition: background 120ms ease, color 120ms ease;
+  }
+
+  .nav a.external::after {
+    content: '↗';
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    font-size: 0.48rem;
+    line-height: 1;
+    color: var(--accent);
+    opacity: 0.75;
   }
 
   .nav a:hover {
@@ -511,6 +544,12 @@
 
   .mobile nav a.active {
     color: var(--accent);
+  }
+
+  .mobile nav a .ext {
+    margin-left: 0.35rem;
+    color: var(--accent);
+    font-size: 0.72rem;
   }
 
   .mobile-meta {
