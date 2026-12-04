@@ -1,0 +1,69 @@
+import { env } from '$env/dynamic/private';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export class RpcConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RpcConfigError';
+  }
+}
+
+/**
+ * Resolve the explorer's node connection settings from the server environment.
+ * The RPC cookie is never returned to the browser; only `publicConfig()` is.
+ */
+export function getConfig() {
+  const rpcUrl = (env.SCRUPLE_RPC_URL || 'http://127.0.0.1:18332').replace(/\/+$/, '');
+  const timeoutMs = Number(env.SCRUPLE_RPC_TIMEOUT_MS || 15_000);
+  const cookie = (env.SCRUPLE_COOKIE || '').trim() || null;
+  let cookieFile = (env.SCRUPLE_COOKIE_FILE || '').trim() || null;
+  if (!cookieFile && env.SCRUPLE_DATA_DIR) {
+    cookieFile = path.join(env.SCRUPLE_DATA_DIR, '.cookie');
+  }
+  return {
+    rpcUrl,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15_000,
+    cookie,
+    cookieFile
+  };
+}
+
+/** Safe configuration summary for pages and APIs. */
+export function publicConfig() {
+  const config = getConfig();
+  return {
+    rpcUrl: config.rpcUrl,
+    cookieSource: config.cookie
+      ? 'SCRUPLE_COOKIE'
+      : config.cookieFile
+        ? 'SCRUPLE_COOKIE_FILE'
+        : 'unset'
+  };
+}
+
+/** Read the node's 32-byte hex RPC cookie from the environment or data directory. */
+export async function readCookie() {
+  const config = getConfig();
+  if (config.cookie) return config.cookie;
+  if (!config.cookieFile) {
+    throw new RpcConfigError(
+      'No RPC cookie configured. Set SCRUPLE_COOKIE_FILE to the node data directory .cookie path, ' +
+        'or set SCRUPLE_COOKIE directly (see .env.example).'
+    );
+  }
+  const cookiePath = path.isAbsolute(config.cookieFile)
+    ? config.cookieFile
+    : path.resolve(process.cwd(), config.cookieFile);
+  try {
+    const cookie = (await readFile(cookiePath, 'utf8')).trim();
+    if (!cookie) throw new RpcConfigError(`RPC cookie file is empty: ${cookiePath}`);
+    return cookie;
+  } catch (error) {
+    if (error instanceof RpcConfigError) throw error;
+    throw new RpcConfigError(
+      `Cannot read RPC cookie at ${cookiePath}: ${error?.message ?? String(error)}. ` +
+        'Start the node once so it writes <data-dir>/.cookie, then point SCRUPLE_COOKIE_FILE at it.'
+    );
+  }
+}

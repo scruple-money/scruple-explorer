@@ -1,0 +1,30 @@
+{
+  "name": "scruple-explorer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Block explorer for the Scruple (XSL / ℈) node JSON-RPC.",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "node build/index.js",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
+    "verify": "node scripts/verify.mjs",
+    "verify:units": "node scripts/verify-units.mjs",
+    "verify:build": "node scripts/verify-build.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-node": "^5.5.8",
+    "@sveltejs/kit": "^2.70.4",
+    "@sveltejs/vite-plugin-svelte": "^5.1.1",
+    "svelte": "^5.60.0",
+    "svelte-check": "^4.1.4",
+    "vite": "^6.4.6"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.1.0",
+    "@fontsource-variable/noto-serif-display": "^5.3.0"
+  }
+}
