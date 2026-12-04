@@ -34,9 +34,10 @@
         </div>
         <div>
           <p class="head">Scruple</p>
-          <a href="https://scruple.org" target="_blank" rel="noreferrer">Website ↗</a>
-          <a href="https://scruple.org/spec/" target="_blank" rel="noreferrer">Protocol spec ↗</a>
-          <a href="https://scruple.org/whitepaper/" target="_blank" rel="noreferrer">Whitepaper ↗</a>
+          <a href="https://scruple.money" target="_blank" rel="noreferrer">Website ↗</a>
+          <a href="https://scruple.money/spec/" target="_blank" rel="noreferrer">Protocol spec ↗</a>
+          <a href="https://scruple.money/whitepaper/" target="_blank" rel="noreferrer">Whitepaper ↗</a>
+          <a href="https://github.com/scruple-money" target="_blank" rel="noreferrer">GitHub ↗</a>
         </div>
         <div>
           <p class="head">This node</p>
