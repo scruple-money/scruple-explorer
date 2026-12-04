@@ -2,7 +2,7 @@
 
 A self-hosted block explorer for the **Scruple (`XSL` / `℈`)** post-quantum UTXO node, built with **SvelteKit + Svelte 5**. It reads the node's cookie-authenticated JSON-RPC through a server-side proxy, so the RPC cookie never reaches the browser.
 
-Live at <https://explorer.scruple.money> (testnet). The project website is <https://scruple.money> and the documentation is at <https://docs.scruple.money>.
+Live at <https://explorer.scruple.money> (mainnet; the testnet explorer remains at `/testnet`). The project website is <https://scruple.money> and the documentation is at <https://docs.scruple.money>.
 
 The UI is modelled closely on **mempool.space**: a near-black theme with cyan links, boxed data panels, fee-rate colour coding, and an isometric 3D block-chain view. It is constrained to data available from the Scruple node RPC, so pool names, fee deltas, RBF, and Lightning panels are omitted. The explorer includes live chain stats, latest blocks, block and transaction detail, address balance/history, a mempool view with fee guidance, and identifier search.
 
