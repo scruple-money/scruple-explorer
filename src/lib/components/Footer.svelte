@@ -30,6 +30,7 @@
           <a href={withBase('/')}>Dashboard</a>
           <a href={withBase('/blocks')}>Blocks</a>
           <a href={withBase('/mempool')}>Mempool</a>
+          <a href={withBase('/analytics')}>Analytics</a>
           <a href={withBase('/about')}>About</a>
         </div>
         <div>

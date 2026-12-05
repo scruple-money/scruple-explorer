@@ -294,6 +294,27 @@ async function runPages(origin) {
   assertNoCookie(mempoolPage.text, 'mempool page');
   console.log('ok - mempool page rendered');
 
+  const analyticsApi = await getJson(origin, '/api/analytics?range=all');
+  assert(
+    analyticsApi.status === 200,
+    `GET /api/analytics returned ${analyticsApi.status}: ${JSON.stringify(analyticsApi.body)}`
+  );
+  assert(analyticsApi.body.chain && Array.isArray(analyticsApi.body.chain.points), 'analytics API missing chain points');
+  assert(analyticsApi.body.nodes && analyticsApi.body.nodes.summary, 'analytics API missing node summary');
+  console.log(
+    `ok - analytics API: ${analyticsApi.body.chain.summary.blockCount} blocks, ${analyticsApi.body.nodes.summary.reachableCount}/${analyticsApi.body.nodes.summary.totalKnown} nodes`
+  );
+
+  const analyticsPage = await get(origin, '/analytics');
+  assert(analyticsPage.status === 200, `GET /analytics returned ${analyticsPage.status}`);
+  assertIncludes(
+    analyticsPage.text,
+    ['Network Activity', 'Transactions / Second', 'Hashrate Over Time', 'Mining Fee Rate', 'Geography of Nodes'],
+    'analytics page'
+  );
+  assertNoCookie(analyticsPage.text, 'analytics page');
+  console.log('ok - analytics page rendered');
+
   const aboutPage = await get(origin, '/about');
   assert(aboutPage.status === 200, `GET /about returned ${aboutPage.status}`);
   assertIncludes(

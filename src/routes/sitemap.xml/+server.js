@@ -8,6 +8,7 @@ export function GET() {
     { path: rootPath, changefreq: 'always', priority: '1.0' },
     { path: `${base}/blocks`, changefreq: 'always', priority: '0.9' },
     { path: `${base}/mempool`, changefreq: 'always', priority: '0.8' },
+    { path: `${base}/analytics`, changefreq: 'hourly', priority: '0.8' },
     { path: `${base}/about`, changefreq: 'monthly', priority: '0.6' }
   ];
 

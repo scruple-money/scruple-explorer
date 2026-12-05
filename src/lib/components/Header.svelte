@@ -14,6 +14,7 @@
     { href: '/', label: 'Dashboard', icon: 'gauge' },
     { href: '/blocks', label: 'Blocks', icon: 'blocks' },
     { href: '/mempool', label: 'Mempool', icon: 'mempool' },
+    { href: '/analytics', label: 'Analytics', icon: 'analytics' },
     { href: '/about', label: 'About', icon: 'info' },
     { href: 'https://docs.scruple.money', label: 'Documentation', icon: 'docs', external: true },
     { href: 'https://scruple.money', label: 'Website', icon: 'globe', external: true }
@@ -92,6 +93,14 @@
           {:else if link.icon === 'mempool'}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
               <path d="M3 8h13l-3-3M21 16H8l3 3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          {:else if link.icon === 'analytics'}
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M4 19h16M7 15l3.5-4 3 2.5L18 8" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="7" cy="15" r="1.2" fill="currentColor" stroke="none" />
+              <circle cx="10.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
+              <circle cx="13.5" cy="13.5" r="1.2" fill="currentColor" stroke="none" />
+              <circle cx="18" cy="8" r="1.2" fill="currentColor" stroke="none" />
             </svg>
           {:else if link.icon === 'docs'}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">

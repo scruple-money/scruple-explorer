@@ -36,6 +36,31 @@ export function getSiteOrigin() {
   return 'https://explorer.scruple.money';
 }
 
+/** Parse a boolean env var where empty/unset uses `fallback`. */
+function envBool(value, fallback = true) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const s = String(value).trim().toLowerCase();
+  if (['0', 'false', 'no', 'off'].includes(s)) return false;
+  if (['1', 'true', 'yes', 'on'].includes(s)) return true;
+  return fallback;
+}
+
+/** Analytics-specific explorer settings (all optional, purely explorer-side). */
+export function getAnalyticsConfig() {
+  const dataDir = (env.SCRUPLE_ANALYTICS_DIR || '').trim() || null;
+  const crawlEnabled = envBool(env.SCRUPLE_CRAWL_ENABLED, true);
+  const geoEnabled = envBool(env.SCRUPLE_GEO_ENABLED, true);
+  const rawInterval = Number(env.SCRUPLE_CRAWL_INTERVAL_MS || 300_000);
+  const crawlIntervalMs =
+    Number.isFinite(rawInterval) && rawInterval >= 30_000 ? rawInterval : 300_000;
+  return {
+    dataDir,
+    crawlEnabled,
+    geoEnabled,
+    crawlIntervalMs
+  };
+}
+
 /** Safe configuration summary for pages and APIs. */
 export function publicConfig() {
   const config = getConfig();

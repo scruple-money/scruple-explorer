@@ -290,7 +290,7 @@
       <div class="box">
         <div class="box-title">
           <span>Network</span>
-          <a href={withBase('/about')}>About →</a>
+          <a href={withBase('/analytics')}>Analytics →</a>
         </div>
         <dl class="kv-grid">
           <div class="kv"><dt>Block height</dt><dd>{info ? formatCount(info.height) : '—'}</dd></div>

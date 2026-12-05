@@ -14,6 +14,7 @@ The UI is modelled closely on **mempool.space**: a near-black theme with cyan li
 - **Transactions** — confirmed and mempool transactions, an inputs→outputs flow diagram, decoded inputs/outputs, fees, fee rate, confirmations, raw tx hex.
 - **Addresses** — balance box, mature/immature balance, UTXOs, and transaction history for `xsl1:` and `xsl2:` addresses.
 - **Mempool** — pending transactions, fee distribution, and percentile-based fee estimates from the local mempool.
+- **Analytics** — explorer-only network activity and health charts: transactions/sec, hashrate & difficulty, mining fee rates & fee revenue, block size/fullness, block intervals, active node counts over time, and an interactive node geography map (via passive read-only P2P discovery and cached IP geolocation, with zero changes to the node software).
 - **Search** — resolves block heights, block hashes, txids, and `xsl1:`/`xsl2:` addresses.
 - **JSON API** — server-side endpoints for dashboards, blocks, transactions, addresses, mempool, and search.
 
@@ -71,6 +72,10 @@ The adapter-node server is a normal Node process. Put it behind a reverse proxy 
 | `SCRUPLE_COOKIE` | One of the cookie options | The 64-hex cookie value directly. |
 | `SCRUPLE_DATA_DIR` | One of the cookie options | Node data directory; the explorer reads `<SCRUPLE_DATA_DIR>/.cookie`. |
 | `SCRUPLE_RPC_TIMEOUT_MS` | No | RPC request timeout in milliseconds. Defaults to `15000`. |
+| `SCRUPLE_ANALYTICS_DIR` | No | Directory for persisted analytics caches (block fee summaries, node snapshots, GeoIP cache). Defaults to a writable user/temp cache dir. |
+| `SCRUPLE_CRAWL_ENABLED` | No | Enable passive read-only P2P crawling for network node count and geography (`1`/`0`). Defaults to `1`. |
+| `SCRUPLE_CRAWL_INTERVAL_MS` | No | Minimum interval between P2P crawls and snapshots in milliseconds. Defaults to `300000` (5 minutes). |
+| `SCRUPLE_GEO_ENABLED` | No | Enable IP geolocation lookups for public peer IPs (`1`/`0`). Defaults to `1`. |
 | `PORT` | Production | Port for the adapter-node server. |
 | `ORIGIN` | Production | Public origin used by SvelteKit for form actions and redirects. |
 
@@ -87,6 +92,7 @@ The adapter-node server is a normal Node process. Put it behind a reverse proxy 
 ## Node RPC methods used
 
 - `info`
+- `peers`
 - `get_headers`
 - `get_block` (with `verbose: true` where supported)
 - `get_tx`
@@ -112,6 +118,7 @@ For the best experience, run a current node build with `--txindex` and without p
 | `/tx/<txid>` | Transaction detail |
 | `/address/<xsl1-or-xsl2>` | Address balance, UTXOs, history |
 | `/mempool` | Pending transactions and fee distribution |
+| `/analytics` | Network activity, mining, and node geography charts |
 | `/search?q=` | Identifier resolution |
 | `/about` | Setup, configuration, API, limitations |
 
@@ -126,6 +133,8 @@ For the best experience, run a current node build with `--txindex` and without p
 | `GET /api/tx/<txid>` | Decoded transaction or mempool summary |
 | `GET /api/address/<address>` | Balance, UTXOs, and history |
 | `GET /api/mempool` | Pending transaction summaries |
+| `GET /api/analytics?range=24h\|7d\|30d\|all` | Chain TPS, hashrate, difficulty, fees, block utilization, and node telemetry |
+| `GET /api/analytics/nodes` | Discovered P2P nodes, reachability, geographic distribution, and node history |
 | `GET /api/search?q=` | Resolved route for a query |
 
 API errors return `{ "error": "...", "code": "..." }` with an appropriate HTTP status.
