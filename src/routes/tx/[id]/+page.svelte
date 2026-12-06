@@ -1,18 +1,20 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import Age from '$lib/components/Age.svelte';
   import Amount from '$lib/components/Amount.svelte';
   import CopyButton from '$lib/components/CopyButton.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import HashLink from '$lib/components/HashLink.svelte';
-  import TxFlow from '$lib/components/TxFlow.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
+  import TxCard from '$lib/components/TxCard.svelte';
+  import { live } from '$lib/live.svelte.js';
   import {
     feeTextColor,
     formatBytes,
     formatCount,
     formatDateTime,
     formatFeeNumber,
+    formatGrains,
     formatXsl
   } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
@@ -23,11 +25,14 @@
   let error = $state(untrack(() => data.error));
   let code = $state(untrack(() => data.code));
   let refreshing = $state(false);
+  let showDetails = $state(false);
+  let justConfirmed = $state(false);
 
   $effect(() => {
     detail = data.detail;
     error = data.error;
     code = data.code;
+    justConfirmed = false;
   });
 
   let tx = $derived(detail?.tx ?? null);
@@ -38,12 +43,23 @@
   let outputs = $derived(tx?.outputs ?? []);
   let summaryOnly = $derived(Boolean(tx?.summary_only));
 
+  let liveConfirmations = $derived.by(() => {
+    if (!tx || !confirmed) return 0;
+    const tip = Number(live.info?.height);
+    if (Number.isFinite(tip) && tx.block_height !== null && tx.block_height !== undefined && tip >= Number(tx.block_height)) {
+      return tip - Number(tx.block_height) + 1;
+    }
+    return Number(tx.confirmations ?? 0);
+  });
+
   async function refresh() {
     if (!tx || refreshing) return;
+    const wasMempool = mempool;
     refreshing = true;
     try {
       const response = await fetch(withBase(`/api/tx/${tx.txid}`), {
-        headers: { accept: 'application/json' }
+        headers: { accept: 'application/json' },
+        cache: 'no-store'
       });
       const body = await response.json();
       if (!response.ok) {
@@ -53,6 +69,9 @@
         detail = body;
         error = null;
         code = null;
+        if (wasMempool && body?.tx?.status === 'confirmed') {
+          justConfirmed = true;
+        }
       }
     } catch (err) {
       error = err?.message ?? 'Could not refresh transaction.';
@@ -62,13 +81,29 @@
     }
   }
 
-  onMount(() => {
-    if (!data.detail) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') refresh();
-    }, 30_000);
-    return () => clearInterval(timer);
+  // Live reactivity:
+  // - When a new block arrives, refresh immediately if unconfirmed (to catch confirmation!)
+  //   or if confirmations were still 0.
+  // - When mempool changes while unconfirmed, refresh in case of replacement/confirmation.
+  let seenBlockSeq = untrack(() => live.blockSeq);
+  let seenMempoolSeq = untrack(() => live.mempoolSeq);
+
+  $effect(() => {
+    const bSeq = live.blockSeq;
+    const mSeq = live.mempoolSeq;
+    const blockChanged = bSeq !== seenBlockSeq;
+    const mpChanged = mSeq !== seenMempoolSeq;
+    seenBlockSeq = bSeq;
+    seenMempoolSeq = mSeq;
+
+    if (!tx || document.visibilityState !== 'visible') return;
+    if (blockChanged && (mempool || !confirmed)) {
+      refresh();
+    } else if (mpChanged && mempool) {
+      refresh();
+    }
   });
+
   let pageTitle = $derived(
     tx ? `Transaction ${tx.txid.slice(0, 12)}… — Scruple Explorer` : 'Transaction — Scruple Explorer'
   );
@@ -86,7 +121,7 @@
       inputs.length || outputs.length
         ? ` · ${inputs.length} input${inputs.length === 1 ? '' : 's'}, ${outputs.length} output${outputs.length === 1 ? '' : 's'}`
         : '';
-    const sizeSummary = tx.size != null ? ` · ${formatBytes(tx.size)}` : '';
+    const sizeSummary = tx.bytes != null ? ` · ${formatBytes(tx.bytes)}` : '';
     return `${state}${ioSummary}${sizeSummary}. View full SQIsign transaction details and UTXO flow for ${tx.txid.slice(0, 16)}… on Scruple Explorer.`;
   });
 </script>
@@ -112,185 +147,190 @@
       retryHref="/mempool"
     />
   {:else if tx}
-    <div class="page-head">
-      <div>
-        <h1>Transaction</h1>
-        <div class="inline mt-1">
-          {#if confirmed}
-            <span class="badge green">confirmed</span>
-            <span class="badge">{formatCount(tx.confirmations)} confirmations</span>
-          {:else if mempool}
-            <span class="badge gold">mempool</span>
-            <span class="badge">unconfirmed</span>
-          {:else}
-            <span class="badge">{status}</span>
-          {/if}
-          {#if tx.is_coinbase}<span class="badge gold">coinbase</span>{/if}
-          {#if tx.lookup === 'block-scan'}<span class="badge blue">block scan</span>{/if}
-          {#if summaryOnly}<span class="badge red">summary only</span>{/if}
-        </div>
-        <div class="hash-line mt-1">
+    <!-- mempool.space Transaction Title Bar -->
+    <div class="mp-title-bar">
+      <div class="mp-title-left">
+        <h1><span class="title-kind">Transaction</span></h1>
+        <div class="mp-title-hash">
           <HashLink value={tx.txid} kind="tx" full />
         </div>
       </div>
-      <div class="head-actions">
-        {#if tx.block_height !== null && tx.block_height !== undefined}
-          <a class="btn sm" href={withBase(`/block/${tx.block_height}`)}>Block {formatCount(tx.block_height)}</a>
+
+      <div class="mp-title-actions">
+        {#if confirmed}
+          <span class="val-pill sm green" class:flash-tx={justConfirmed}>
+            Confirmed
+          </span>
+          {#if liveConfirmations > 0}
+            <span class="val-pill sm purple">
+              {formatCount(liveConfirmations)} confirmation{liveConfirmations === 1 ? '' : 's'}
+            </span>
+          {/if}
+        {:else if mempool}
+          <span class="val-pill sm red">Unconfirmed</span>
+          <span class="val-pill sm gold">
+            <span class="live-dot mempool-dot"></span> In Mempool
+          </span>
+        {:else}
+          <span class="val-pill sm muted">{status}</span>
         {/if}
-        {#if mempool}
-          <a class="btn sm" href={withBase('/mempool')}>Mempool</a>
+
+        {#if tx.is_coinbase}
+          <span class="val-pill sm purple">Coinbase</span>
+        {/if}
+        {#if tx.block_height !== null && tx.block_height !== undefined}
+          <a class="btn sm" href={withBase(`/block/${tx.block_height}`)}>
+            Block #{formatCount(tx.block_height)}
+          </a>
         {/if}
         <button class="btn sm ghost" type="button" onclick={refresh} disabled={refreshing}>
-          {refreshing ? 'Refreshing…' : 'Refresh'}
+          {refreshing ? 'Syncing…' : 'Refresh'}
         </button>
       </div>
     </div>
 
     {#if summaryOnly}
-      <div class="warning mt-2">
+      <div class="warning mb-2">
         This node returned a summary rather than decoded inputs and outputs. Start the node with
         <code>--txindex</code> (or use a current node build) to see the full transaction body.
       </div>
     {/if}
 
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Overview</span>
-        <span class="mono tiny muted">{inputs.length} in · {outputs.length} out</span>
+    {#if mempool}
+      <div class="mempool-banner mb-2">
+        <span class="live-dot"></span>
+        <span>
+          <strong>Awaiting confirmation</strong> — watching live chain stream; this page will update automatically as soon as a block mines this transaction.
+        </span>
+        <a class="btn sm ghost" href={withBase('/mempool')}>View Mempool →</a>
       </div>
-      <dl class="kv-grid">
-        <div class="kv wide">
-          <dt>Transaction ID</dt>
-          <dd><HashLink value={tx.txid} kind="tx" full /></dd>
-        </div>
-        {#if tx.block_hash}
-          <div class="kv wide">
-            <dt>Block hash</dt>
-            <dd><HashLink value={tx.block_hash} kind="block" full /></dd>
+    {/if}
+
+    <!-- mempool.space 2-column Transaction Overview -->
+    <div class="mp-detail-box">
+      <div class="mp-detail-grid">
+        <div class="mp-detail-col">
+          <div class="mp-row">
+            <span class="mp-label">Timestamp</span>
+            <span class="mp-value">
+              {#if tx.timestamp}
+                <span>{formatDateTime(tx.timestamp)}</span>
+                <span class="muted tiny">(<Age timestamp={tx.timestamp} />)</span>
+              {:else}
+                <span class="muted">Pending confirmation</span>
+              {/if}
+            </span>
           </div>
-        {/if}
-        <div class="kv"><dt>Status</dt><dd>{status}</dd></div>
-        <div class="kv"><dt>Block height</dt><dd>{tx.block_height ?? '—'}</dd></div>
-        <div class="kv"><dt>Size</dt><dd>{formatBytes(tx.bytes)}</dd></div>
-        <div class="kv"><dt>Fee rate</dt><dd class="mono" style={`color: ${feeTextColor(tx.fee_per_byte)}`}>{tx.fee_per_byte === null || tx.fee_per_byte === undefined ? '—' : `${formatFeeNumber(tx.fee_per_byte)} gr/B`}</dd></div>
-        <div class="kv"><dt>Fee</dt><dd>{tx.fee === null || tx.fee === undefined ? '—' : formatXsl(tx.fee)}</dd></div>
-        <div class="kv"><dt>Value</dt><dd><Amount grains={detail?.outputTotal} /></dd></div>
-        <div class="kv"><dt>Timestamp</dt><dd>{tx.timestamp ? formatDateTime(tx.timestamp) : '—'}</dd></div>
-        <div class="kv"><dt>Age</dt><dd>{#if tx.timestamp}<Age timestamp={tx.timestamp} />{:else}—{/if}</dd></div>
-        <div class="kv"><dt>Input total</dt><dd><Amount grains={detail?.inputTotal} /></dd></div>
-        <div class="kv"><dt>Output total</dt><dd><Amount grains={detail?.outputTotal} /></dd></div>
-      </dl>
+          <div class="mp-row">
+            <span class="mp-label">Included in block</span>
+            <span class="mp-value">
+              {#if tx.block_height !== null && tx.block_height !== undefined}
+                <a class="row-link" href={withBase(`/block/${tx.block_height}`)}>
+                  #{formatCount(tx.block_height)}
+                </a>
+                {#if tx.block_hash}
+                  <HashLink value={tx.block_hash} kind="block" head={8} tail={8} />
+                {/if}
+              {:else}
+                <span class="badge gold">Mempool (unconfirmed)</span>
+              {/if}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Confirmations</span>
+            <span class="mp-value">
+              {confirmed ? formatCount(liveConfirmations) : '0 (Unconfirmed)'}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Size</span>
+            <span class="mp-value">{formatBytes(tx.bytes)}</span>
+          </div>
+        </div>
+
+        <div class="mp-detail-col">
+          <div class="mp-row">
+            <span class="mp-label">Fee</span>
+            <span class="mp-value">
+              {#if tx.is_coinbase}
+                <span class="muted">Coinbase (no fee)</span>
+              {:else if tx.fee !== null && tx.fee !== undefined}
+                <span>{formatXsl(tx.fee)}</span>
+                <span class="muted tiny">({formatGrains(tx.fee)})</span>
+              {:else}
+                <span class="muted">—</span>
+              {/if}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Fee rate</span>
+            <span class="mp-value">
+              {#if tx.is_coinbase || tx.fee_per_byte === null || tx.fee_per_byte === undefined}
+                <span class="muted">—</span>
+              {:else}
+                <span style={`color: ${feeTextColor(tx.fee_per_byte)}`}>
+                  {formatFeeNumber(tx.fee_per_byte)} gr/B
+                </span>
+              {/if}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Input total</span>
+            <span class="mp-value">
+              {#if tx.is_coinbase}
+                <span class="muted">New issuance</span>
+              {:else}
+                <Amount grains={detail?.inputTotal} />
+              {/if}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Output total</span>
+            <span class="mp-value">
+              <strong class="ink-strong"><Amount grains={detail?.outputTotal} /></strong>
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Flow</span>
-        <span class="mono tiny muted">inputs → outputs</span>
+    <!-- mempool.space Inputs & Outputs Flow Card -->
+    <div class="io-section mt-3">
+      <div class="io-bar">
+        <div class="io-bar-left">
+          <h2>Inputs &amp; Outputs</h2>
+          <span class="mono small muted">
+            {formatCount(tx.is_coinbase ? 0 : inputs.length)} input{inputs.length === 1 ? '' : 's'} ·
+            {formatCount(outputs.length)} output{outputs.length === 1 ? '' : 's'}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="btn sm"
+          class:primary={showDetails}
+          onclick={() => (showDetails = !showDetails)}
+        >
+          {showDetails ? 'Hide details' : 'Details'}
+        </button>
       </div>
-      <TxFlow {inputs} {outputs} coinbase={tx.is_coinbase} />
-    </div>
 
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Inputs</span>
-        <span class="mono tiny muted">{inputs.length} spent output{inputs.length === 1 ? '' : 's'}</span>
-      </div>
-      {#if inputs.length === 0}
-        <div class="empty-state">
-          <strong>{tx.is_coinbase ? 'Coinbase has no inputs' : 'No decoded inputs'}</strong>
-          <p>{tx.is_coinbase ? 'The coinbase transaction creates new coins from the subsidy and fees.' : 'The node did not return decoded input data.'}</p>
-        </div>
-      {:else}
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th class="num">#</th>
-                <th>Outpoint</th>
-                <th>Address</th>
-                <th class="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each inputs as input, index}
-                <tr>
-                  <td class="num">{index}</td>
-                  <td>
-                    {#if input.height !== null && input.height !== undefined}
-                      <a class="row-link" href={withBase(`/block/${input.height}`)}>
-                        {formatCount(input.height)}:{input.tx_index}:{input.out_index}
-                      </a>
-                    {:else}
-                      —
-                    {/if}
-                  </td>
-                  <td>
-                    {#if input.address}
-                      <HashLink value={input.address} kind="address" />
-                    {:else}
-                      <span class="muted">unresolved</span>
-                    {/if}
-                  </td>
-                  <td class="num">
-                    {#if input.amount !== null && input.amount !== undefined}
-                      <Amount grains={input.amount} />
-                    {:else}
-                      —
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-    </div>
-
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Outputs</span>
-        <span class="mono tiny muted">{outputs.length} created output{outputs.length === 1 ? '' : 's'}</span>
-      </div>
-      {#if outputs.length === 0}
-        <div class="empty-state">
-          <strong>No decoded outputs</strong>
-          <p>The node did not return decoded output data.</p>
-        </div>
-      {:else}
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th class="num">#</th>
-                <th>Address</th>
-                <th>Version</th>
-                <th class="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each outputs as output}
-                <tr>
-                  <td class="num">{output.index}</td>
-                  <td><HashLink value={output.address} kind="address" /></td>
-                  <td><span class="badge blue">xsl{output.addr_version}</span></td>
-                  <td class="num"><Amount grains={output.amount} /></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
+      <TxCard
+        {tx}
+        showHeader={false}
+        bind:showDetails
+        confirmations={liveConfirmations}
+      />
     </div>
 
     {#if mempool}
-      <div class="note mt-2">
+      <div class="note mt-3">
         This transaction is unconfirmed. Scruple uses Dandelion++ stem relay with an embargo
         timer, so a freshly originated transaction may take a moment to appear on other nodes.
       </div>
     {/if}
 
     {#if tx.raw_hex}
-      <details class="raw mt-2">
+      <details class="raw mt-3">
         <summary>Raw transaction hex · {formatBytes(tx.bytes)}</summary>
         <div class="raw-body">
           <div class="inline" style="justify-content: space-between">
@@ -307,25 +347,57 @@
 </section>
 
 <style>
-  .page-head {
+  .title-kind {
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  .mempool-dot {
+    background: #161616;
+    box-shadow: none;
+    animation: none;
+  }
+
+  .mempool-banner {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    padding: 0.7rem 1rem;
+    background: rgba(255, 159, 0, 0.08);
+    border: 1px solid rgba(255, 159, 0, 0.35);
+    border-radius: var(--radius);
+    font-size: 0.8rem;
+    color: var(--ink-2);
+  }
+
+  .mempool-banner > .btn {
+    margin-left: auto;
+  }
+
+  .ink-strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .io-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .io-bar {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
-    gap: 1.5rem;
+    gap: 0.75rem;
     flex-wrap: wrap;
   }
 
-  .hash-line {
+  .io-bar-left {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
+    align-items: baseline;
+    gap: 0.65rem;
     flex-wrap: wrap;
   }
 </style>

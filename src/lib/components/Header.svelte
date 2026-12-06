@@ -4,7 +4,7 @@
   import { formatCount } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
 
-  let { info = null, offline = false } = $props();
+  let { info = null, offline = false, liveStatus = 'live', flashBlock = null } = $props();
 
   let open = $state(false);
   let searchInput = $state();
@@ -34,6 +34,10 @@
   );
   let height = $derived(info?.height ?? null);
   let mempoolLen = $derived(info?.mempool_len ?? null);
+  let isReconnecting = $derived(!offline && liveStatus === 'reconnecting');
+  let liveLabel = $derived(
+    offline ? 'offline' : isReconnecting ? 'syncing' : 'live'
+  );
 
   function isActive(href) {
     if (href === '/') return relPath === '/';
@@ -124,18 +128,27 @@
 
     <div class="header-right">
       <span class="net-badge {networkClass}">{offline ? 'offline' : network}</span>
-      <span class="live-pill" title="Node connection">
-        <span class="live-dot" class:offline></span>
-        <span>{offline ? 'offline' : 'live'}</span>
+      <span class="live-pill" title="Real-time node stream status">
+        <span class="live-dot" class:offline class:reconnecting={isReconnecting}></span>
+        <span>{liveLabel}</span>
       </span>
-      <span class="header-stat mono" title="Chain height">
+      <a
+        class="header-stat mono"
+        class:height-flash={Boolean(flashBlock)}
+        href={height !== null ? withBase(`/block/${height}`) : withBase('/blocks')}
+        title="Current chain height"
+      >
         <span class="stat-label">height</span>
         <strong>{height === null ? '—' : formatCount(height)}</strong>
-      </span>
-      <span class="header-stat mono" title="Mempool transactions">
+      </a>
+      <a
+        class="header-stat mono"
+        href={withBase('/mempool')}
+        title="Mempool transactions"
+      >
         <span class="stat-label">mempool</span>
         <strong>{mempoolLen === null ? '—' : formatCount(mempoolLen)}</strong>
-      </span>
+      </a>
 
       <form class="search" action={withBase('/search')} method="get" role="search">
         <label class="sr-only" for="q-desktop">Search the Scruple chain</label>
@@ -382,14 +395,32 @@
     display: inline-flex;
     align-items: baseline;
     gap: 0.3rem;
-    font-size: 0.68rem;
+    padding: 0.2rem 0.45rem;
+    border-radius: 3px;
+    font-size: 0.7rem;
     color: var(--muted);
     white-space: nowrap;
+    text-decoration: none;
+    transition: background 180ms ease, color 180ms ease;
+  }
+
+  .header-stat:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--ink);
+    text-decoration: none;
   }
 
   .header-stat strong {
     color: var(--ink-2);
     font-weight: 600;
+  }
+
+  .header-stat.height-flash {
+    background: rgba(0, 221, 255, 0.16);
+  }
+
+  .header-stat.height-flash strong {
+    color: var(--accent);
   }
 
   .stat-label {

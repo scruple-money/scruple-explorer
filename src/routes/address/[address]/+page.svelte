@@ -1,12 +1,17 @@
 <script>
+  import { untrack } from 'svelte';
   import Age from '$lib/components/Age.svelte';
   import Amount from '$lib/components/Amount.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import HashLink from '$lib/components/HashLink.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
+  import TxCard from '$lib/components/TxCard.svelte';
+  import { live } from '$lib/live.svelte.js';
   import {
+    asBigInt,
     formatCount,
-    formatFeeNumber,
+    formatDateTime,
+    formatGrains,
     formatXsl,
     shortAddress
   } from '$lib/format.js';
@@ -14,24 +19,162 @@
 
   let { data } = $props();
 
-  let address = $derived(data.address);
-  let error = $derived(data.error);
-  let code = $derived(data.code);
+  let address = $state(untrack(() => data.address));
+  let error = $state(untrack(() => data.error));
+  let code = $state(untrack(() => data.code));
+  let refreshing = $state(false);
+  let filter = $state('all'); // 'all' | 'in' | 'out' | 'pending'
+  let pageNum = $state(0);
+  const PAGE_SIZE = 25;
+
+  // Lazy-expanded full transaction flows inside address history cards
+  let expandedTxs = $state({});
+  let loadingTxs = $state({});
+  let newTxids = $state(new Set());
+
+  $effect(() => {
+    address = data.address;
+    error = data.error;
+    code = data.code;
+    filter = 'all';
+    pageNum = 0;
+    expandedTxs = {};
+    loadingTxs = {};
+    newTxids = new Set();
+  });
 
   let history = $derived(address?.history ?? []);
   let utxos = $derived(address?.utxos ?? []);
-  let pending = $derived(history.filter((entry) => entry.block_height == null));
+  let pendingEntries = $derived(history.filter((entry) => entry.block_height == null));
 
-  function directionClass(direction) {
-    if (direction === 'received' || direction === 'mined') return 'green';
-    if (direction === 'sent') return 'red';
-    if (direction === 'self') return 'blue';
+  let filteredHistory = $derived.by(() => {
+    if (filter === 'all') return history;
+    if (filter === 'pending') return history.filter((e) => e.block_height == null);
+    if (filter === 'in') {
+      return history.filter((e) => e.direction === 'received' || e.direction === 'mined');
+    }
+    if (filter === 'out') {
+      return history.filter((e) => e.direction === 'sent' || e.direction === 'self');
+    }
+    return history;
+  });
+
+  let totalPages = $derived(Math.max(1, Math.ceil(filteredHistory.length / PAGE_SIZE)));
+  let safePage = $derived(Math.min(pageNum, totalPages - 1));
+  let pagedHistory = $derived(
+    filteredHistory.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE)
+  );
+
+  function liveConfs(entry) {
+    if (entry.block_height === null || entry.block_height === undefined) return 0;
+    const tip = Number(live.info?.height);
+    if (Number.isFinite(tip) && tip >= Number(entry.block_height)) {
+      return tip - Number(entry.block_height) + 1;
+    }
+    return Number(entry.confirmations ?? 0);
+  }
+
+  function directionLabel(entry) {
+    if (entry.coinbase || entry.direction === 'mined') return 'Mined';
+    if (entry.direction === 'received') return 'Received';
+    if (entry.direction === 'sent') return 'Sent';
+    if (entry.direction === 'self') return 'Self';
+    return entry.direction ?? 'Tx';
+  }
+
+  function directionClass(entry) {
+    if (entry.direction === 'received' || entry.direction === 'mined' || entry.coinbase) return 'green';
+    if (entry.direction === 'sent') return 'red';
+    if (entry.direction === 'self') return 'blue';
     return 'dim';
   }
 
-  function refresh() {
-    location.reload();
+  async function toggleExpandTx(txid) {
+    if (expandedTxs[txid]) {
+      const next = { ...expandedTxs };
+      delete next[txid];
+      expandedTxs = next;
+      return;
+    }
+    if (loadingTxs[txid]) return;
+    loadingTxs = { ...loadingTxs, [txid]: true };
+    try {
+      const res = await fetch(withBase(`/api/tx/${txid}`), {
+        headers: { accept: 'application/json' }
+      });
+      const body = await res.json();
+      if (res.ok && body?.tx) {
+        expandedTxs = { ...expandedTxs, [txid]: body.tx };
+      } else {
+        expandedTxs = { ...expandedTxs, [txid]: { error: body?.error ?? 'Could not load transaction.' } };
+      }
+    } catch (err) {
+      expandedTxs = { ...expandedTxs, [txid]: { error: err?.message ?? 'Network error.' } };
+    } finally {
+      const nextLoad = { ...loadingTxs };
+      delete nextLoad[txid];
+      loadingTxs = nextLoad;
+    }
   }
+
+  async function refresh() {
+    if (!address?.address || refreshing) return;
+    const prevIds = new Set(history.map((h) => h.txid));
+    refreshing = true;
+    try {
+      const response = await fetch(
+        withBase(`/api/address/${encodeURIComponent(address.address)}`),
+        { headers: { accept: 'application/json' }, cache: 'no-store' }
+      );
+      const body = await response.json();
+      if (!response.ok) {
+        error = body.error ?? 'Could not refresh address.';
+        code = body.code ?? 'error';
+      } else {
+        const added = new Set();
+        for (const entry of body.history ?? []) {
+          if (!prevIds.has(entry.txid)) added.add(entry.txid);
+        }
+        address = body;
+        error = null;
+        code = null;
+        if (added.size > 0) {
+          newTxids = added;
+          setTimeout(() => {
+            newTxids = new Set();
+          }, 4_000);
+        }
+      }
+    } catch (err) {
+      error = err?.message ?? 'Could not refresh address.';
+      code = 'network';
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  // Live reactivity: refresh address data smoothly on new blocks or mempool changes
+  let seenBlockSeq = untrack(() => live.blockSeq);
+  let seenMempoolSeq = untrack(() => live.mempoolSeq);
+  let debounceTimer = null;
+
+  $effect(() => {
+    const bSeq = live.blockSeq;
+    const mSeq = live.mempoolSeq;
+    const changed = bSeq !== seenBlockSeq || mSeq !== seenMempoolSeq;
+    seenBlockSeq = bSeq;
+    seenMempoolSeq = mSeq;
+
+    if (changed && address && document.visibilityState === 'visible') {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        refresh();
+      }, 350);
+    }
+  });
+
+  let immatureNonZero = $derived((asBigInt(address?.immature) ?? 0n) > 0n);
+
   let pageTitle = $derived(
     address ? `Address ${shortAddress(address.address)} — Scruple Explorer` : 'Address — Scruple Explorer'
   );
@@ -49,11 +192,11 @@
   title={pageTitle}
   description={pageDescription}
   path={address ? withBase(`/address/${address.address}`) : null}
-  noindex={Boolean(error)}
+  noindex={Boolean(error && !address)}
 />
 
 <section class="container section">
-  {#if error}
+  {#if error && !address}
     <ErrorNotice
       title="Address not available"
       message={error}
@@ -66,74 +209,252 @@
       retryHref="/"
     />
   {:else if address}
-    <div class="page-head">
-      <div>
-        <h1>Address</h1>
-        <div class="inline mt-1">
-          <span class="badge blue">xsl{address.version}</span>
-          <span class="badge">{address.version === 1 ? 'single-key SQIsign' : 'M-of-N SQIsign multisig'}</span>
-          {#if pending.length > 0}
-            <span class="badge gold">{pending.length} pending</span>
-          {/if}
-        </div>
-        <div class="hash-line mt-1">
+    <!-- mempool.space Address Title Bar -->
+    <div class="mp-title-bar">
+      <div class="mp-title-left">
+        <h1><span class="title-kind">Address</span></h1>
+        <div class="mp-title-hash">
           <HashLink value={address.address} kind="address" full />
         </div>
       </div>
-      <div class="head-actions">
-        <button class="btn sm ghost" type="button" onclick={refresh}>Refresh</button>
+
+      <div class="mp-title-actions">
+        <span class="badge blue">xsl{address.version}</span>
+        <span class="badge">{address.version === 1 ? 'single-key SQIsign' : 'M-of-N SQIsign multisig'}</span>
+        {#if pendingEntries.length > 0}
+          <span class="val-pill sm gold">{pendingEntries.length} pending</span>
+        {/if}
+        <span class="pill">
+          <span class="live-dot" class:offline={live.offline} class:reconnecting={live.status === 'reconnecting'}></span>
+          live
+        </span>
+        <button class="btn sm ghost" type="button" onclick={refresh} disabled={refreshing}>
+          {refreshing ? 'Syncing…' : 'Refresh'}
+        </button>
       </div>
     </div>
 
     {#if address.historyUnavailable}
-      <div class="warning mt-2">
+      <div class="warning mb-2">
         This node does not support <code>address_history</code>, so the transaction list may be
         empty even when the address has UTXOs. The UTXO balance below is still authoritative.
       </div>
     {/if}
 
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Balance</span>
-        <span class="mono tiny muted">{formatCount(address.txCount)} transactions</span>
-      </div>
-      <div class="table-wrap">
-        <table class="table balance-table">
-          <tbody>
-            <tr>
-              <td>Mature balance</td>
-              <td class="num strong">{formatXsl(address.balance)}</td>
-            </tr>
-            <tr>
-              <td>Immature balance</td>
-              <td class="num">{formatXsl(address.immature)}</td>
-            </tr>
-            <tr>
-              <td>Received</td>
-              <td class="num">{formatXsl(address.received)}</td>
-            </tr>
-            <tr>
-              <td>Sent</td>
-              <td class="num">{formatXsl(address.sent)}</td>
-            </tr>
-            <tr>
-              <td>Fees paid</td>
-              <td class="num">{formatXsl(address.fees)}</td>
-            </tr>
-            <tr>
-              <td>Unspent outputs</td>
-              <td class="num">{formatCount(address.utxoCount)}</td>
-            </tr>
-            <tr>
-              <td>Pending</td>
-              <td class="num">{formatCount(address.pending)}</td>
-            </tr>
-          </tbody>
-        </table>
+    <!-- mempool.space 2-column Address Summary Box -->
+    <div class="mp-detail-box">
+      <div class="mp-detail-grid">
+        <div class="mp-detail-col">
+          <div class="mp-row">
+            <span class="mp-label">Mature balance</span>
+            <span class="mp-value">
+              <strong class="balance-hero" title={formatGrains(address.balance)}>
+                {formatXsl(address.balance)}
+              </strong>
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Immature balance</span>
+            <span class="mp-value" class:accent-2={immatureNonZero}>
+              {formatXsl(address.immature)}
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Total received</span>
+            <span class="mp-value green-val">{formatXsl(address.received)}</span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Total sent</span>
+            <span class="mp-value">{formatXsl(address.sent)}</span>
+          </div>
+        </div>
+
+        <div class="mp-detail-col">
+          <div class="mp-row">
+            <span class="mp-label">Total balance</span>
+            <span class="mp-value">
+              <strong class="accent">{formatXsl(address.totalBalance ?? address.balance)}</strong>
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Fees paid</span>
+            <span class="mp-value">{formatXsl(address.fees)}</span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Transactions</span>
+            <span class="mp-value">{formatCount(address.txCount)}</span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Unspent outputs / Pending</span>
+            <span class="mp-value">
+              <span>{formatCount(address.utxoCount)} UTXO{address.utxoCount === 1 ? '' : 's'}</span>
+              <span class="muted">·</span>
+              {#if Number(address.pending) > 0}
+                <span class="badge gold">{formatCount(address.pending)} pending</span>
+              {:else}
+                <span class="muted">0 pending</span>
+              {/if}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="box mt-2">
+    <!-- mempool.space Transaction History Cards -->
+    <div class="history-section mt-3">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <h2>Transaction history</h2>
+          <span class="mono small muted">{formatCount(filteredHistory.length)} transaction{filteredHistory.length === 1 ? '' : 's'}</span>
+        </div>
+
+        <div class="filter-group" role="group" aria-label="Filter address transactions">
+          <button type="button" class:active={filter === 'all'} onclick={() => { filter = 'all'; pageNum = 0; }}>
+            All ({formatCount(history.length)})
+          </button>
+          <button type="button" class:active={filter === 'in'} onclick={() => { filter = 'in'; pageNum = 0; }}>
+            Received
+          </button>
+          <button type="button" class:active={filter === 'out'} onclick={() => { filter = 'out'; pageNum = 0; }}>
+            Sent
+          </button>
+          {#if pendingEntries.length > 0}
+            <button type="button" class:active={filter === 'pending'} onclick={() => { filter = 'pending'; pageNum = 0; }}>
+              Pending ({formatCount(pendingEntries.length)})
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#if pagedHistory.length === 0}
+        <div class="box">
+          <div class="empty-state">
+            <strong>No matching transactions</strong>
+            <p>
+              {history.length === 0
+                ? 'No transactions touching this address were found by the node.'
+                : 'No transactions match the selected filter.'}
+            </p>
+          </div>
+        </div>
+      {:else}
+        <div class="history-cards">
+          {#each pagedHistory as entry (entry.txid)}
+            {@const net = asBigInt(entry.amount) ?? 0n}
+            {@const confs = liveConfs(entry)}
+            {@const expanded = expandedTxs[entry.txid]}
+            {@const isLoading = Boolean(loadingTxs[entry.txid])}
+            <article class="addr-tx-card" class:flash-tx={newTxids.has(entry.txid)}>
+              <div class="addr-tx-head">
+                <div class="addr-tx-id">
+                  <HashLink value={entry.txid} kind="tx" head={16} tail={14} />
+                  <span class="badge {directionClass(entry)}">{directionLabel(entry)}</span>
+                  {#if entry.coinbase}
+                    <span class="badge purple-tag">Coinbase</span>
+                  {/if}
+                </div>
+                <div class="addr-tx-time">
+                  {#if entry.block_height != null}
+                    <a class="row-link small" href={withBase(`/block/${entry.block_height}`)}>
+                      Block #{formatCount(entry.block_height)}
+                    </a>
+                    {#if entry.timestamp}
+                      <span class="sep">·</span>
+                      <span class="mono tiny muted" title={formatDateTime(entry.timestamp)}>
+                        {formatDateTime(entry.timestamp)}
+                      </span>
+                      <span class="muted tiny">(<Age timestamp={entry.timestamp} />)</span>
+                    {/if}
+                  {:else}
+                    <span class="val-pill sm red">Unconfirmed</span>
+                  {/if}
+                </div>
+              </div>
+
+              {#if expanded}
+                {#if expanded.error}
+                  <div class="expand-error small">{expanded.error}</div>
+                {:else}
+                  <div class="expanded-wrap">
+                    <TxCard
+                      tx={expanded}
+                      highlightAddress={address.address}
+                      showHeader={false}
+                      confirmations={confs}
+                      netAmount={entry.amount}
+                    />
+                  </div>
+                {/if}
+              {/if}
+
+              <div class="addr-tx-foot">
+                <div class="addr-tx-meta mono">
+                  <button
+                    type="button"
+                    class="btn sm ghost"
+                    onclick={() => toggleExpandTx(entry.txid)}
+                    disabled={isLoading}
+                  >
+                    {#if isLoading}
+                      Loading flow…
+                    {:else if expanded}
+                      Hide inputs &amp; outputs ▴
+                    {:else}
+                      Inspect inputs &amp; outputs ▾
+                    {/if}
+                  </button>
+                  {#if entry.fee != null && !entry.coinbase}
+                    <span class="muted tiny">Fee: {formatXsl(entry.fee)}</span>
+                  {/if}
+                </div>
+
+                <div class="addr-tx-pills">
+                  {#if entry.block_height != null}
+                    <span class="val-pill sm green">
+                      {formatCount(confs)} confirmation{confs === 1 ? '' : 's'}
+                    </span>
+                  {:else}
+                    <span class="val-pill sm gold">Pending</span>
+                  {/if}
+
+                  <span
+                    class="val-pill"
+                    class:green={net > 0n}
+                    class:red={net < 0n}
+                    title={formatGrains(entry.amount)}
+                  >
+                    {net > 0n ? '+' : ''}{formatXsl(net)}
+                  </span>
+                </div>
+              </div>
+            </article>
+          {/each}
+        </div>
+
+        {#if totalPages > 1}
+          <div class="pagination mt-2">
+            <button
+              class="btn sm"
+              type="button"
+              disabled={safePage === 0}
+              onclick={() => (pageNum = Math.max(0, safePage - 1))}
+            >← Prev</button>
+            <span class="status mono">
+              Page {safePage + 1} of {totalPages}
+            </span>
+            <button
+              class="btn sm"
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onclick={() => (pageNum = Math.min(totalPages - 1, safePage + 1))}
+            >Next →</button>
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <!-- Unspent Outputs (UTXOs) -->
+    <div class="box mt-3">
       <div class="box-title">
         <span>Unspent outputs</span>
         <span class="mono tiny muted">{formatCount(utxos.length)} UTXO{utxos.length === 1 ? '' : 's'}</span>
@@ -150,9 +471,9 @@
               <tr>
                 <th>Outpoint</th>
                 <th>Creating txid</th>
-                <th class="num">Amount</th>
                 <th>Type</th>
                 <th>Status</th>
+                <th class="num">Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -167,11 +488,10 @@
                       —
                     {/if}
                   </td>
-                  <td>{#if utxo.txid}<HashLink value={utxo.txid} kind="tx" />{:else}—{/if}</td>
-                  <td class="num"><Amount grains={utxo.amount} /></td>
+                  <td>{#if utxo.txid}<HashLink value={utxo.txid} kind="tx" head={12} tail={10} />{:else}—{/if}</td>
                   <td>
                     {#if utxo.coinbase}
-                      <span class="badge gold">Coinbase</span>
+                      <span class="badge purple-tag">Coinbase</span>
                     {:else}
                       <span class="badge">Transfer</span>
                     {/if}
@@ -180,60 +500,12 @@
                     {#if utxo.mature}
                       <span class="badge green">Mature</span>
                     {:else}
-                      <span class="badge red">Immature</span>
+                      <span class="badge gold">Immature</span>
                     {/if}
                   </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-    </div>
-
-    <div class="box mt-2">
-      <div class="box-title">
-        <span>Transaction history</span>
-        <span class="mono tiny muted">{formatCount(history.length)} entr{history.length === 1 ? 'y' : 'ies'}</span>
-      </div>
-      {#if history.length === 0}
-        <div class="empty-state">
-          <strong>No history</strong>
-          <p>No transactions touching this address were found by the node.</p>
-        </div>
-      {:else}
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>Transaction</th>
-                <th>Direction</th>
-                <th class="num">Net amount</th>
-                <th class="num">Fee</th>
-                <th>Block</th>
-                <th>Time</th>
-                <th class="num">Confirmations</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each history as entry}
-                <tr>
-                  <td><HashLink value={entry.txid} kind="tx" head={10} tail={8} /></td>
-                  <td>
-                    <span class="badge {directionClass(entry.direction)}">{entry.direction}</span>
-                    {#if entry.coinbase}<span class="badge gold">coinbase</span>{/if}
+                  <td class="num">
+                    <span class="val-pill sm"><Amount grains={utxo.amount} /></span>
                   </td>
-                  <td class="num"><Amount grains={entry.amount} signed /></td>
-                  <td class="num">{formatXsl(entry.fee)}</td>
-                  <td>
-                    {#if entry.block_height != null}
-                      <a class="row-link" href={withBase(`/block/${entry.block_height}`)}>{formatCount(entry.block_height)}</a>
-                    {:else}
-                      <span class="badge gold">pending</span>
-                    {/if}
-                  </td>
-                  <td>{#if entry.timestamp}<Age timestamp={entry.timestamp} />{:else}<span class="muted">—</span>{/if}</td>
-                  <td class="num">{entry.block_height != null ? formatCount(entry.confirmations) : '—'}</td>
                 </tr>
               {/each}
             </tbody>
@@ -245,7 +517,7 @@
     <div class="note mt-2">
       Address history is replayed by the node on demand; it is not a persistent per-address
       index. On pruned nodes, history below the prune height may be missing even though the
-      active UTXO set is complete. Fee rates are shown in grains per byte.
+      active UTXO set is complete. This view updates automatically on new blocks and mempool activity.
     </div>
   {:else}
     <div class="empty-state"><strong>No address data</strong><p>The node returned no address record.</p></div>
@@ -253,35 +525,154 @@
 </section>
 
 <style>
-  .page-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-  }
-
-  .hash-line {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .balance-table td:first-child {
+  .title-kind {
     color: var(--muted);
-    font-size: 0.76rem;
+    font-weight: 400;
   }
 
-  .balance-table td.strong {
-    color: var(--ink);
+  .balance-hero {
+    font-size: 1.02rem;
     font-weight: 600;
+    color: var(--ink);
+  }
+
+  .green-val {
+    color: var(--green);
+  }
+
+  .purple-tag {
+    background: var(--purple);
+    color: #fff;
+  }
+
+  .history-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .section-bar-left {
+    display: flex;
+    align-items: baseline;
+    gap: 0.65rem;
+  }
+
+  .filter-group {
+    display: inline-flex;
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--panel-2);
+  }
+
+  .filter-group button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 0.28rem 0.65rem;
+    font-size: 0.72rem;
+    font-weight: 500;
+  }
+
+  .filter-group button:hover {
+    color: var(--ink);
+  }
+
+  .filter-group button.active {
+    background: var(--purple);
+    color: #fff;
+  }
+
+  .history-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .addr-tx-card {
+    background: var(--panel);
+    border: 1px solid rgba(255, 255, 255, 0.065);
+    border-radius: var(--radius);
+    overflow: hidden;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  }
+
+  .addr-tx-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 1rem;
+    background: rgba(0, 0, 0, 0.18);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .addr-tx-id {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .addr-tx-id :global(a.hash) {
+    font-size: 0.82rem;
+    font-weight: 500;
+  }
+
+  .addr-tx-time {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .addr-tx-time .sep {
+    color: var(--line-2);
+  }
+
+  .expanded-wrap {
+    padding: 0.75rem;
+    background: rgba(0, 0, 0, 0.12);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .expand-error {
+    padding: 0.65rem 1rem;
+    color: var(--red);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .addr-tx-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 1rem;
+  }
+
+  .addr-tx-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .addr-tx-pills {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-left: auto;
   }
 </style>

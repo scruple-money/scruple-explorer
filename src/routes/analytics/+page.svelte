@@ -24,6 +24,7 @@
     TARGET_BLOCK_SECONDS
   } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
+  import { live } from '$lib/live.svelte.js';
 
   let { data } = $props();
 
@@ -129,9 +130,24 @@
     }
   }
 
+  let lastAnalyticsSync = Date.now();
+  let seenBlockSeq = untrack(() => live.blockSeq);
+
+  $effect(() => {
+    const seq = live.blockSeq;
+    if (seq !== seenBlockSeq) {
+      seenBlockSeq = seq;
+      if (document.visibilityState === 'visible' && Date.now() - lastAnalyticsSync > 20_000) {
+        lastAnalyticsSync = Date.now();
+        fetchRange(range, false);
+      }
+    }
+  });
+
   onMount(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
+        lastAnalyticsSync = Date.now();
         fetchRange(range, false);
       }
     }, 60_000);

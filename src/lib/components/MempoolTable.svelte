@@ -1,5 +1,6 @@
 <script>
   import HashLink from './HashLink.svelte';
+  import { live } from '$lib/live.svelte.js';
   import {
     feeTextColor,
     formatBytes,
@@ -9,6 +10,8 @@
   } from '$lib/format.js';
 
   let { txs = [], compact = false, limit = null } = $props();
+
+  let recentSet = $derived(new Set(live.recentTxids ?? []));
 
   let sorted = $derived(
     [...txs]
@@ -37,16 +40,16 @@
         </tr>
       </thead>
       <tbody>
-        {#each sorted as tx}
-          <tr>
+        {#each sorted as tx (tx.txid)}
+          <tr class:flash-tx={recentSet.has(tx.txid)}>
             <td><HashLink value={tx.txid} kind="tx" head={10} tail={8} /></td>
             <td class="num mono" style={`color: ${feeTextColor(tx.fee_per_byte)}`}>
               {formatFeeNumber(tx.fee_per_byte)} gr/B
             </td>
-            <td class="num">{formatXsl(tx.fee)}</td>
-            <td class="num">{formatBytes(tx.bytes)}</td>
+            <td class="num mono">{formatXsl(tx.fee)}</td>
+            <td class="num mono">{formatBytes(tx.bytes)}</td>
             {#if !compact}
-              <td class="num">{formatCount(tx.inputs)} / {formatCount(tx.outputs)}</td>
+              <td class="num mono">{formatCount(tx.inputs)} / {formatCount(tx.outputs)}</td>
             {/if}
           </tr>
         {/each}

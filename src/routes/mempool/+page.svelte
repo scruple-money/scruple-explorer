@@ -1,9 +1,10 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import FeeHistogram from '$lib/components/FeeHistogram.svelte';
   import MempoolTable from '$lib/components/MempoolTable.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
+  import { live } from '$lib/live.svelte.js';
   import {
     feeStats,
     feeTextColor,
@@ -22,7 +23,6 @@
   let code = $state(untrack(() => data.code));
   let refreshing = $state(false);
   let updatedAt = $state(Date.now());
-  let now = $state(Date.now());
 
   $effect(() => {
     mempool = data.mempool;
@@ -32,14 +32,15 @@
 
   let stats = $derived(mempoolStats(mempool));
   let fees = $derived(feeStats(mempool?.txs ?? []));
-  let secondsAgo = $derived(Math.max(0, Math.round((now - updatedAt) / 1000)));
+  let secondsAgo = $derived(Math.max(0, Math.round((live.now - updatedAt) / 1000)));
 
   async function refresh() {
     if (refreshing) return;
     refreshing = true;
     try {
       const response = await fetch(withBase('/api/mempool'), {
-        headers: { accept: 'application/json' }
+        headers: { accept: 'application/json' },
+        cache: 'no-store'
       });
       const body = await response.json();
       if (!response.ok) {
@@ -59,18 +60,26 @@
     }
   }
 
-  onMount(() => {
-    const refreshTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') refresh();
-    }, 12_000);
-    const clockTimer = setInterval(() => {
-      now = Date.now();
-    }, 5_000);
-    return () => {
-      clearInterval(refreshTimer);
-      clearInterval(clockTimer);
-    };
+  // Push-driven instant refresh on mempool or block events
+  let seenBlockSeq = untrack(() => live.blockSeq);
+  let seenMempoolSeq = untrack(() => live.mempoolSeq);
+  let debounceTimer = null;
+
+  $effect(() => {
+    const bSeq = live.blockSeq;
+    const mSeq = live.mempoolSeq;
+    const changed = bSeq !== seenBlockSeq || mSeq !== seenMempoolSeq;
+    seenBlockSeq = bSeq;
+    seenMempoolSeq = mSeq;
+
+    if (changed && document.visibilityState === 'visible') {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        refresh();
+      }, 150);
+    }
   });
+
   let mempoolDescription = $derived.by(() => {
     if (stats && stats.count > 0) {
       return `Live Scruple (XSL / ℈) mempool: ${formatCount(stats.count)} unconfirmed transaction${stats.count === 1 ? '' : 's'} (${formatBytes(stats.bytes)}). Inspect fee-rate distribution and FSS-RBF fee guidance.`;
@@ -86,20 +95,23 @@
 />
 
 <section class="container section">
-  <div class="page-head">
-    <div>
+  <div class="mp-title-bar">
+    <div class="mp-title-left">
       <h1>Mempool</h1>
-      <p class="lede">
-        Unconfirmed transactions currently held by this node. Fee guidance is derived from the
-        local mempool, not a global estimator. Scruple relays new transactions through a
-        Dandelion++ stem phase before fluff broadcast.
-      </p>
+      <span class="mono small muted">{formatCount(stats.count)} pending · {formatBytes(stats.bytes)}</span>
     </div>
-    <div class="head-meta">
-      <span class="pill"><span class="live-dot" class:offline={!mempool}></span> live</span>
-      <span class="mono tiny muted">auto-refresh 12s · updated {secondsAgo}s ago</span>
+    <div class="mp-title-actions">
+      <span class="pill">
+        <span
+          class="live-dot"
+          class:offline={!mempool || live.offline}
+          class:reconnecting={live.status === 'reconnecting'}
+        ></span>
+        live stream
+      </span>
+      <span class="mono tiny muted">synced {secondsAgo}s ago</span>
       <button class="btn sm" type="button" onclick={refresh} disabled={refreshing}>
-        {refreshing ? 'Refreshing…' : 'Refresh'}
+        {refreshing ? 'Syncing…' : 'Refresh'}
       </button>
     </div>
   </div>
@@ -116,7 +128,7 @@
       retryHref="/mempool"
     />
   {:else}
-    <div class="box mt-2">
+    <div class="box">
       <div class="box-title">
         <span>Fee estimates</span>
         <span class="mono tiny muted">local mempool</span>
@@ -124,24 +136,24 @@
       {#if !fees.empty}
         <div class="fee-grid">
           <div class="fee-cell" style={`--fee-color: ${feeTextColor(fees.low)}`}>
-            <span class="fee-label">Low</span>
+            <span class="fee-label">Low Priority</span>
             <span class="fee-value">{formatFeeNumber(fees.low)} gr/B</span>
             <span class="fee-note">10th percentile</span>
           </div>
           <div class="fee-cell" style={`--fee-color: ${feeTextColor(fees.medium)}`}>
-            <span class="fee-label">Medium</span>
+            <span class="fee-label">Medium Priority</span>
             <span class="fee-value">{formatFeeNumber(fees.medium)} gr/B</span>
             <span class="fee-note">median</span>
           </div>
           <div class="fee-cell" style={`--fee-color: ${feeTextColor(fees.high)}`}>
-            <span class="fee-label">High</span>
+            <span class="fee-label">High Priority</span>
             <span class="fee-value">{formatFeeNumber(fees.high)} gr/B</span>
             <span class="fee-note">90th percentile</span>
           </div>
         </div>
         <p class="box-note">
           Percentiles from {formatCount(fees.count)} pending fee rate{fees.count === 1 ? '' : 's'}.
-          Maximum observed: {formatFeeNumber(fees.max)} gr/B. Not a global estimator.
+          Maximum observed: {formatFeeNumber(fees.max)} gr/B.
         </p>
       {:else}
         <div class="fee-grid">
@@ -182,8 +194,8 @@
 
     {#if stats.count === 0}
       <div class="note mt-2">
-        The mempool is empty. New transactions appear here after broadcast; Dandelion++ stem
-        relay and the 20-second embargo timer can delay visibility across peers.
+        The mempool is empty. New transactions appear here automatically via live stream after broadcast;
+        Dandelion++ stem relay and the 20-second embargo timer can delay visibility across peers.
       </div>
     {:else}
       <div class="note mt-2">
@@ -195,29 +207,6 @@
 </section>
 
 <style>
-  .page-head {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-  }
-
-  .lede {
-    margin-top: 0.6rem;
-    max-width: 68ch;
-    color: var(--muted);
-    font-size: 0.85rem;
-    line-height: 1.55;
-  }
-
-  .head-meta {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
   .box-note {
     margin-top: 0.65rem;
     font-size: 0.72rem;

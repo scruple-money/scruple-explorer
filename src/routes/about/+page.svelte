@@ -1,12 +1,13 @@
 <script>
   import HashLink from '$lib/components/HashLink.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
+  import { live } from '$lib/live.svelte.js';
   import { withBase } from '$lib/paths.js';
   import { formatCount, formatXsl } from '$lib/format.js';
 
   let { data } = $props();
 
-  let info = $derived(data.info);
+  let info = $derived(live.info ?? data.info);
   let config = $derived(data.config);
 </script>
 
@@ -165,6 +166,7 @@ PORT=3000 node build/index.js</pre>
         </thead>
         <tbody>
           <tr><td>/api/info</td><td>Node chain, mempool, peer, and txindex status.</td></tr>
+          <tr><td>/api/stream</td><td>Server-Sent Events (SSE) stream pushing live block and mempool updates.</td></tr>
           <tr><td>/api/dashboard</td><td>Aggregated chain stats, latest blocks, mempool, and fees.</td></tr>
           <tr><td>/api/blocks?before=&amp;after=&amp;count=</td><td>Paginated header window.</td></tr>
           <tr><td>/api/block/&lt;height-or-hash&gt;</td><td>Decoded block and transactions.</td></tr>

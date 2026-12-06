@@ -1,8 +1,9 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import BlocksTable from '$lib/components/BlocksTable.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
+  import { live } from '$lib/live.svelte.js';
   import { formatCount } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
 
@@ -17,6 +18,7 @@
   let error = $state(untrack(() => data.error));
   let code = $state(untrack(() => data.code));
   let refreshing = $state(false);
+  let highlightHeights = $state(new Set());
 
   $effect(() => {
     blocks = data.blocks;
@@ -33,16 +35,24 @@
 
   async function refresh() {
     if (refreshing) return;
+    const prevTop = blocks[0]?.height ?? null;
     refreshing = true;
     try {
       const response = await fetch(withBase(`/api/blocks?count=${COUNT}`), {
-        headers: { accept: 'application/json' }
+        headers: { accept: 'application/json' },
+        cache: 'no-store'
       });
       const body = await response.json();
       if (!response.ok) {
         error = body.error ?? 'Could not refresh blocks.';
         code = body.code ?? 'error';
       } else {
+        const added = new Set();
+        if (prevTop !== null) {
+          for (const b of body.blocks ?? []) {
+            if (Number(b.height) > Number(prevTop)) added.add(Number(b.height));
+          }
+        }
         blocks = body.blocks;
         tip = body.tip;
         start = body.start;
@@ -51,6 +61,12 @@
         newerAfter = body.newerAfter;
         error = null;
         code = null;
+        if (added.size > 0) {
+          highlightHeights = added;
+          setTimeout(() => {
+            highlightHeights = new Set();
+          }, 3_500);
+        }
       }
     } catch (err) {
       error = err?.message ?? 'Could not refresh blocks.';
@@ -60,12 +76,16 @@
     }
   }
 
-  onMount(() => {
-    if (!data.autoRefresh) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') refresh();
-    }, 20_000);
-    return () => clearInterval(timer);
+  // Push-driven instant refresh when on the tip window
+  let seenBlockSeq = untrack(() => live.blockSeq);
+  $effect(() => {
+    const seq = live.blockSeq;
+    if (seq !== seenBlockSeq) {
+      seenBlockSeq = seq;
+      if (data.autoRefresh && document.visibilityState === 'visible') {
+        refresh();
+      }
+    }
   });
 </script>
 
@@ -76,21 +96,19 @@
 />
 
 <section class="container section">
-  <div class="page-head">
-    <div>
+  <div class="mp-title-bar">
+    <div class="mp-title-left">
       <h1>Blocks</h1>
-      <p class="lede">
-        Every Scruple block is a 5-minute RandomX proof-of-work interval with a fixed one-XSL
-        subsidy. Browse the active chain from tip downwards.
-      </p>
-    </div>
-    <div class="head-actions">
       {#if tip !== null}
-        <span class="mono tiny muted">tip {formatCount(tip)} · window {formatCount(start)}–{formatCount(end)}</span>
+        <span class="mono small muted">
+          tip #{formatCount(tip)} · showing {formatCount(start)}–{formatCount(end)}
+        </span>
       {/if}
+    </div>
+    <div class="mp-title-actions">
       <a class="btn sm ghost" href={withBase('/blocks')}>Latest</a>
       <button class="btn sm" type="button" onclick={refresh} disabled={refreshing}>
-        {refreshing ? 'Refreshing…' : 'Refresh'}
+        {refreshing ? 'Syncing…' : 'Refresh'}
       </button>
     </div>
   </div>
@@ -107,12 +125,19 @@
       retryHref="/blocks"
     />
   {:else}
-    <div class="box mt-2">
+    <div class="box">
       <div class="box-title">
         <span>Block window</span>
-        <span class="pill"><span class="live-dot"></span> live</span>
+        <span class="pill">
+          <span
+            class="live-dot"
+            class:offline={live.offline}
+            class:reconnecting={live.status === 'reconnecting'}
+          ></span>
+          {data.autoRefresh ? 'live' : 'historical window'}
+        </span>
       </div>
-      <BlocksTable {blocks} />
+      <BlocksTable {blocks} {highlightHeights} />
       <div class="pagination mt-2">
         {#if newerAfter !== null}
           <a class="btn sm" href={withBase(`/blocks?after=${newerAfter}&count=${COUNT}`)}>← Newer</a>
@@ -124,7 +149,7 @@
         {:else}
           <span class="btn sm" aria-disabled="true" style="opacity: .45">Older →</span>
         {/if}
-        <span class="status">
+        <span class="status mono">
           {#if tip !== null}
             heights {formatCount(start)}–{formatCount(end)} of {formatCount(tip)}
           {:else}
@@ -135,34 +160,8 @@
     </div>
 
     <div class="note mt-2">
-      The explorer requests a header window from the node and renders it newest-first.
-      On nodes that predate <code>get_headers</code>, it falls back to individual
-      <code>get_block</code> calls.
+      Every Scruple block is a 5-minute RandomX proof-of-work interval with a fixed 1 XSL subsidy.
+      New blocks appear here automatically via live stream when viewing the latest window.
     </div>
   {/if}
 </section>
-
-<style>
-  .page-head {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-  }
-
-  .lede {
-    margin-top: 0.6rem;
-    max-width: 68ch;
-    color: var(--muted);
-    font-size: 0.85rem;
-    line-height: 1.55;
-  }
-
-  .head-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-</style>

@@ -59,6 +59,38 @@ function cached(key, ttlMs, fn) {
   return promise;
 }
 
+/** Clear cached mempool and chain-tip visualization entries when mempool changes. */
+export function invalidateMempoolCache() {
+  for (const key of cache.keys()) {
+    if (
+      key === 'info' ||
+      key === 'mempool' ||
+      key.startsWith('tx:') ||
+      key.startsWith('address:') ||
+      key.startsWith('chainviz:')
+    ) {
+      cache.delete(key);
+    }
+  }
+}
+
+/** Clear all volatile chain caches immediately when a new block or reorg is observed. */
+export function invalidateChainCache() {
+  for (const key of cache.keys()) {
+    if (
+      key === 'info' ||
+      key === 'mempool' ||
+      key.startsWith('headers:') ||
+      key.startsWith('chainviz:') ||
+      key.startsWith('tx:') ||
+      key.startsWith('address:') ||
+      key.startsWith('block:')
+    ) {
+      cache.delete(key);
+    }
+  }
+}
+
 async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;
@@ -164,12 +196,38 @@ export function projectMempoolBlocks(mempool) {
   return blocks;
 }
 
+function computeFeeSummary(nonCoinbaseTxs) {
+  const rates = nonCoinbaseTxs
+    .map((tx) => {
+      const explicit = Number(tx.fee_per_byte);
+      if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+      const bytes = Number(tx.bytes) || 0;
+      const fee = Number(tx.fee) || 0;
+      return bytes > 0 ? fee / bytes : 0;
+    })
+    .filter((r) => Number.isFinite(r) && r >= 0)
+    .sort((a, b) => a - b);
+
+  if (rates.length === 0) {
+    return { median: null, min: null, max: null };
+  }
+  const mid = Math.floor(rates.length / 2);
+  const median =
+    rates.length % 2 === 1 ? rates[mid] : (rates[mid - 1] + rates[mid]) / 2;
+  return {
+    median,
+    min: rates[0],
+    max: rates[rates.length - 1]
+  };
+}
+
 function blockMetric(block, header) {
   const txs = Array.isArray(block?.txs) ? block.txs : [];
   const decoded = txs.length > 0;
   const nonCoinbase = txs.filter((tx) => !tx.is_coinbase);
   const totalFees = nonCoinbase.reduce((sum, tx) => sum + (Number(tx.fee) || 0), 0);
   const totalBytes = nonCoinbase.reduce((sum, tx) => sum + (Number(tx.bytes) || 0), 0);
+  const feeSummary = decoded ? computeFeeSummary(nonCoinbase) : { median: null, min: null, max: null };
   return {
     height: Number(block?.height ?? header?.height ?? 0),
     hash: block?.hash ?? header?.hash ?? '',
@@ -177,6 +235,9 @@ function blockMetric(block, header) {
     tx_count: Number(block?.tx_count ?? header?.tx_count ?? 0),
     bytes: Number(block?.bytes ?? header?.bytes ?? 0),
     fee_rate: decoded ? (totalBytes > 0 ? totalFees / totalBytes : 0) : null,
+    median_fee_rate: feeSummary.median,
+    min_fee_rate: feeSummary.min,
+    max_fee_rate: feeSummary.max,
     total_fees: decoded ? totalFees : null,
     decoded,
     coinbase_only: decoded && nonCoinbase.length === 0
@@ -388,6 +449,45 @@ export async function getBlockDetail(identifier) {
     : null;
   const work = workFromBits(block.target_bits);
   const subsidy = BigInt(info.block_reward ?? Number(BLOCK_REWARD_GRAINS));
+  const nonCoinbaseBytes = nonCoinbase.reduce((sum, tx) => sum + (Number(tx.bytes) || 0), 0);
+  const avgFeeRate = nonCoinbaseBytes > 0 ? Number(fees) / nonCoinbaseBytes : 0;
+  const feeSummary = decoded ? computeFeeSummary(nonCoinbase) : { median: null, min: null, max: null };
+
+  // Build a lightweight surrounding block ribbon (mempool + recent blocks if near tip,
+  // or a centered historical header window for older blocks).
+  let ribbon = null;
+  try {
+    const nearTip = tip - height < CHAIN_CONFIRMED_LIMIT - 1;
+    if (nearTip) {
+      const [headersRes, mempoolRes] = await Promise.allSettled([
+        getHeadersRange({ count: CHAIN_CONFIRMED_LIMIT }),
+        getMempool()
+      ]);
+      const headers = headersRes.status === 'fulfilled' ? headersRes.value.headers : [];
+      const mp = mempoolRes.status === 'fulfilled' ? mempoolRes.value : { count: 0, bytes: 0, txs: [] };
+      ribbon = await getChainVisualization({ headers, mempool: mp, info });
+    } else {
+      const windowStart = Math.max(0, height - 4);
+      const windowCount = Math.min(9, tip - windowStart + 1);
+      const headersRes = await getHeadersRange({ fromHeight: windowStart, count: windowCount });
+      const confirmedBlocks = headersRes.headers
+        .slice()
+        .sort((a, b) => Number(b.height) - Number(a.height))
+        .map((h) =>
+          Number(h.height) === height
+            ? blockMetric(block, h)
+            : blockMetric(null, h)
+        );
+      ribbon = {
+        confirmedBlocks,
+        pendingBlocks: [],
+        blockCapBytes: MAX_BLOCK_BYTES,
+        historical: true
+      };
+    }
+  } catch {
+    ribbon = null;
+  }
 
   return {
     block: {
@@ -407,6 +507,10 @@ export async function getBlockDetail(identifier) {
       coinbaseTxid: coinbase?.txid ?? block.txids?.[0] ?? null,
       coinbaseValue: coinbaseValue === null ? null : coinbaseValue.toString(),
       fees: fees.toString(),
+      avgFeeRate,
+      medianFeeRate: feeSummary.median,
+      minFeeRate: feeSummary.min,
+      maxFeeRate: feeSummary.max,
       subsidy: subsidy.toString(),
       rewardTotal:
         coinbaseValue === null ? null : (subsidy + fees).toString(),
@@ -416,6 +520,7 @@ export async function getBlockDetail(identifier) {
       size: Number(block.bytes),
       decoded
     },
+    ribbon,
     info,
     config: publicConfig()
   };
