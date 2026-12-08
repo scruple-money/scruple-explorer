@@ -8,6 +8,7 @@
   import SeoHead from '$lib/components/SeoHead.svelte';
   import TxCard from '$lib/components/TxCard.svelte';
   import { live } from '$lib/live.svelte.js';
+  import { classifyPoolPayoutTx } from '$lib/analytics.js';
   import {
     feeTextColor,
     formatBytes,
@@ -42,6 +43,9 @@
   let inputs = $derived(tx?.inputs ?? []);
   let outputs = $derived(tx?.outputs ?? []);
   let summaryOnly = $derived(Boolean(tx?.summary_only));
+  let poolPayout = $derived(
+    tx && !summaryOnly ? classifyPoolPayoutTx(tx, { network: live.info?.network ?? null }) : null
+  );
 
   let liveConfirmations = $derived.by(() => {
     if (!tx || !confirmed) return 0;
@@ -177,6 +181,8 @@
 
         {#if tx.is_coinbase}
           <span class="val-pill sm purple">Coinbase</span>
+        {:else if poolPayout}
+          <span class="val-pill sm purple">Pool Payout</span>
         {/if}
         {#if tx.block_height !== null && tx.block_height !== undefined}
           <a class="btn sm" href={withBase(`/block/${tx.block_height}`)}>
@@ -295,6 +301,68 @@
     </div>
 
     <!-- mempool.space Inputs & Outputs Flow Card -->
+    {#if poolPayout}
+      <div class="pool-payout-card mt-3">
+        <div class="pool-payout-head">
+          <div class="pool-payout-title">
+            <span class="badge purple-badge">Mining Pool Payout</span>
+            <strong>{poolPayout.pattern}</strong>
+          </div>
+          <a class="row-link mono tiny" href={withBase('/analytics')}>Mining Analytics →</a>
+        </div>
+        <div class="pool-payout-grid mono">
+          <div>
+            <span class="muted tiny">Funded by</span>
+            <div class="val">
+              {formatCount(poolPayout.coinbaseInputCount)} coinbase{poolPayout.coinbaseInputCount === 1 ? '' : 's'}
+              {#if poolPayout.nonCoinbaseInputCount > 0}
+                + {formatCount(poolPayout.nonCoinbaseInputCount)} change
+              {/if}
+            </div>
+            {#if poolPayout.coinbaseHeights.length > 0}
+              <div class="tiny muted">
+                {#each poolPayout.coinbaseHeights.slice(0, 6) as ch, ci}
+                  {#if ci > 0}, {/if}<a class="row-link" href={withBase(`/block/${ch}`)}>#{formatCount(ch)}</a>
+                {/each}
+                {#if poolPayout.coinbaseHeights.length > 6}
+                  +{formatCount(poolPayout.coinbaseHeights.length - 6)} more
+                {/if}
+              </div>
+            {/if}
+          </div>
+          <div>
+            <span class="muted tiny">Miners paid</span>
+            <div class="val">{formatCount(poolPayout.recipientCount)} recipients</div>
+            <div class="tiny muted">total {formatXsl(poolPayout.externalOutGrains)}</div>
+          </div>
+          <div>
+            <span class="muted tiny">Avg payout</span>
+            <div class="val">{formatXsl(poolPayout.avgPayoutGrains)}</div>
+            <div class="tiny muted">
+              min {formatXsl(poolPayout.minPayoutGrains)} · max {formatXsl(poolPayout.maxPayoutGrains)}
+            </div>
+          </div>
+          <div>
+            <span class="muted tiny">Payout lag</span>
+            <div class="val">
+              {#if poolPayout.minLagBlocks !== null}
+                {formatCount(poolPayout.minLagBlocks)} block{poolPayout.minLagBlocks === 1 ? '' : 's'}
+              {:else}
+                Pending
+              {/if}
+            </div>
+            <div class="tiny muted">
+              {#if poolPayout.avgLagBlocks !== null}
+                avg {Math.round(poolPayout.avgLagBlocks)} blocks after mining
+              {:else}
+                awaiting confirmation
+              {/if}
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
+
     <div class="io-section mt-3">
       <div class="io-bar">
         <div class="io-bar-left">
@@ -399,5 +467,54 @@
     align-items: baseline;
     gap: 0.65rem;
     flex-wrap: wrap;
+  }
+
+  .pool-payout-card {
+    padding: 0.85rem 1rem;
+    background: rgba(147, 57, 244, 0.08);
+    border: 1px solid rgba(147, 57, 244, 0.35);
+    border-radius: var(--radius);
+  }
+
+  .pool-payout-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.65rem;
+  }
+
+  .pool-payout-title {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+    color: var(--ink);
+  }
+
+  .purple-badge {
+    background: var(--purple);
+    color: #fff;
+  }
+
+  .pool-payout-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  .pool-payout-grid .val {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--ink);
+    margin-top: 0.12rem;
+  }
+
+  @media (max-width: 820px) {
+    .pool-payout-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 </style>

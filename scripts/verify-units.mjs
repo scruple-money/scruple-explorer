@@ -1,9 +1,12 @@
 import {
+  addressesEqual,
   bitsToTarget,
   circulatingSupplyGrains,
   emittedSupplyGrains,
   feeHistogram,
   feeStats,
+  formatAddressBech32m,
+  formatAddressLegacy,
   formatAge,
   formatBytes,
   formatCompact,
@@ -18,8 +21,12 @@ import {
   hexFromBytes,
   isHex64,
   meetsRelayFloor,
+  networkAddressHrp,
   networkStats,
+  normalizeNetwork,
   parseAddress,
+  parseAddressDetailed,
+  shortAddress,
   shortHash,
   workFromBits,
   workFromHex,
@@ -27,8 +34,11 @@ import {
 } from '../src/lib/format.js';
 import {
   buildChainSeries,
+  buildMiningAnalytics,
   buildNodeHistorySeries,
+  buildRichList,
   chooseBucketSeconds,
+  classifyPoolPayoutTx,
   countryFlag,
   formatChartTime,
   formatTps,
@@ -86,14 +96,69 @@ eq(formatWork(16n), '16', 'formatWork');
 eq(formatWork(null), '—', 'formatWork null');
 eq(hexFromBytes([1, 2, 255]), '0102ff', 'hexFromBytes');
 
-// Address parsing
+// Address parsing (legacy + BIP-350 Bech32m)
 ok(isHex64(hash), 'isHex64 valid');
 ok(!isHex64('abc'), 'isHex64 invalid');
 eq(parseAddress(addr1)?.version, 1, 'parseAddress xsl1');
+eq(parseAddress(addr1)?.format, 'legacy', 'parseAddress xsl1 format');
 eq(parseAddress(addr2)?.version, 2, 'parseAddress xsl2');
 eq(parseAddress(addr1)?.hash, '1'.repeat(64), 'parseAddress hash');
+eq(shortAddress(addr1, 6, 4), 'xsl1:111111…1111', 'shortAddress legacy');
 ok(parseAddress('xsl1:abc') === null, 'parseAddress short rejected');
 ok(parseAddress('btc1:' + hash) === null, 'parseAddress wrong prefix rejected');
+
+eq(normalizeNetwork('Mainnet'), 'mainnet', 'normalizeNetwork mainnet');
+eq(networkAddressHrp('testnet'), 'txsl', 'networkAddressHrp testnet');
+eq(networkAddressHrp('unknown'), null, 'networkAddressHrp unknown');
+eq(formatAddressLegacy(1, '3A'.repeat(32)), `xsl1:${'3a'.repeat(32)}`, 'formatAddressLegacy');
+
+const b32Hash = '3a'.repeat(32);
+const expectedBech32m = [
+  ['mainnet', 1, 'xsl1p8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaqtkf0pn'],
+  ['mainnet', 2, 'xsl1z8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaqrtsq0c'],
+  ['testnet', 1, 'txsl1p8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaqqed37x'],
+  ['testnet', 2, 'txsl1z8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaqgy57sd'],
+  ['devnet', 1, 'dxsl1p8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaq95crxg'],
+  ['devnet', 2, 'dxsl1z8gar5w368gar5w368gar5w368gar5w368gar5w368gar5w368gaqdfpvgr']
+];
+for (const [net, ver, expected] of expectedBech32m) {
+  const encoded = formatAddressBech32m(net, ver, b32Hash);
+  eq(encoded, expected, `formatAddressBech32m ${net} v${ver}`);
+  const parsed = parseAddress(encoded);
+  eq(parsed?.format, 'bech32m', `parseAddress bech32m format ${net} v${ver}`);
+  eq(parsed?.network, net, `parseAddress bech32m network ${net} v${ver}`);
+  eq(parsed?.version, ver, `parseAddress bech32m version ${net} v${ver}`);
+  eq(parsed?.hash, b32Hash, `parseAddress bech32m hash ${net} v${ver}`);
+  eq(parsed?.address, expected, `parseAddress bech32m canonical ${net} v${ver}`);
+  eq(parsed?.legacy, `xsl${ver}:${b32Hash}`, `parseAddress bech32m legacy ${net} v${ver}`);
+
+  // All-uppercase Bech32m is valid per BIP-350 and canonicalizes to lowercase.
+  const upper = parseAddress(encoded.toUpperCase());
+  eq(upper?.address, expected, `parseAddress bech32m uppercase ${net} v${ver}`);
+  eq(upper?.hash, b32Hash, `parseAddress bech32m uppercase hash ${net} v${ver}`);
+
+  // Mixed case must be rejected.
+  const mixed = encoded[0].toUpperCase() + encoded.slice(1);
+  const mixedRes = parseAddressDetailed(mixed);
+  ok(!mixedRes.ok && mixedRes.isAddressLike, `parseAddress rejects mixed case ${net} v${ver}`);
+
+  // Single-character typo must be rejected by checksum.
+  const idx = encoded.length - 3;
+  const typo = encoded.slice(0, idx) + (encoded[idx] === 'q' ? 'p' : 'q') + encoded.slice(idx + 1);
+  const typoRes = parseAddressDetailed(typo);
+  ok(!typoRes.ok && typoRes.isAddressLike, `parseAddress rejects typo ${net} v${ver}`);
+  ok(/checksum/i.test(typoRes.error), `typo error mentions checksum ${net} v${ver}`);
+}
+
+const mainnetV1 = expectedBech32m[0][2];
+const mainnetV2 = expectedBech32m[1][2];
+eq(shortAddress(mainnetV1, 10, 8), 'xsl1p8gar5…aqtkf0pn', 'shortAddress bech32m');
+ok(addressesEqual(mainnetV1, `xsl1:${b32Hash}`), 'addressesEqual bech32m vs legacy');
+ok(!addressesEqual(mainnetV1, mainnetV2), 'addressesEqual rejects different version');
+ok(!addressesEqual(mainnetV1, addr1), 'addressesEqual rejects different hash');
+ok(parseAddress('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4') === null, 'parseAddress rejects btc bech32');
+ok(parseAddressDetailed('xsl1p8gar5w361invalid').isAddressLike, 'typo digit 1 flagged as address-like');
+ok(!parseAddressDetailed('zz-no-such-identifier-424242').isAddressLike, 'random query not address-like');
 
 // Compact target expansion and work
 eq(bitsToTarget('0x200fffff'), 0x0fffffn << 232n, 'bitsToTarget devnet');
@@ -304,5 +369,219 @@ const hist = buildNodeHistorySeries(
   '24h'
 );
 eq(hist.length, 1, 'node history 24h filter');
+
+// Rich list aggregation
+const richHashA = 'aa'.repeat(32);
+const richHashB = 'bb'.repeat(32);
+const richHashC = 'cc'.repeat(32);
+const rich = buildRichList(
+  [
+    { v: 1, h: richHashA, a: '300000000', bh: 5 },
+    { v: 1, h: richHashA, a: '200000000', bh: 8 },
+    { v: 2, h: richHashB, a: '400000000', bh: 9 },
+    { v: 1, h: richHashC, a: '100000000', bh: 10 }
+  ],
+  { network: 'mainnet', tipHeight: 10, syncedHeight: 10 }
+);
+eq(rich.status.complete, true, 'richList complete');
+eq(rich.summary.fundedAddresses, 3, 'richList funded addresses');
+eq(rich.summary.singleKeyAddresses, 2, 'richList single-key count');
+eq(rich.summary.multisigAddresses, 1, 'richList multisig count');
+eq(rich.summary.totalUtxos, 4, 'richList total UTXOs');
+eq(rich.summary.circulatingSupplyGrains, '1000000000', 'richList supply');
+eq(rich.summary.medianBalanceGrains, '400000000', 'richList median balance');
+eq(rich.entries.length, 3, 'richList entry count');
+eq(rich.entries[0].rank, 1, 'richList rank 1');
+eq(rich.entries[0].balanceGrains, '500000000', 'richList rank 1 balance');
+eq(rich.entries[0].utxoCount, 2, 'richList rank 1 utxo count');
+eq(rich.entries[0].supplyPct, 50, 'richList rank 1 supply pct');
+eq(rich.entries[0].lastActiveHeight, 8, 'richList rank 1 last active height');
+ok(rich.entries[0].address.startsWith('xsl1p'), 'richList rank 1 bech32m v1');
+eq(rich.entries[1].rank, 2, 'richList rank 2');
+eq(rich.entries[1].version, 2, 'richList rank 2 multisig');
+ok(rich.entries[1].address.startsWith('xsl1z'), 'richList rank 2 bech32m v2');
+eq(rich.entries[1].supplyPct, 40, 'richList rank 2 supply pct');
+eq(rich.entries[1].cumulativePct, 90, 'richList rank 2 cumulative pct');
+eq(rich.entries[2].supplyPct, 10, 'richList rank 3 supply pct');
+eq(rich.summary.top10SharePct, 100, 'richList top10 share');
+eq(rich.summary.multisigSharePct, 40, 'richList multisig share');
+
+// Mining & Pool payout classification and analytics
+const staticPoolHash = '59'.repeat(32);
+const rotPoolA = '9f'.repeat(32);
+const rotPoolB = '6d'.repeat(32);
+const rotChange = '48'.repeat(32);
+const soloHash = 'aa'.repeat(32);
+const miner1 = '01'.repeat(32);
+const miner2 = '02'.repeat(32);
+const miner3 = '03'.repeat(32);
+const miner4 = '04'.repeat(32);
+
+// Static-address batched pool payout (like 71f4fdff...)
+const staticPayoutClassified = classifyPoolPayoutTx(
+  {
+    block_height: 1145,
+    is_coinbase: false,
+    fee: 612,
+    inputs: [
+      { height: 1095, tx_index: 0, out_index: 0, addr_version: 1, addr_hash: staticPoolHash, amount: 100_000_000 },
+      { height: 1117, tx_index: 0, out_index: 0, addr_version: 1, addr_hash: staticPoolHash, amount: 100_000_000 }
+    ],
+    outputs: [
+      { index: 0, addr_version: 1, addr_hash: miner1, amount: 90_000_000 },
+      { index: 1, addr_version: 1, addr_hash: miner2, amount: 60_000_000 },
+      { index: 2, addr_version: 1, addr_hash: miner3, amount: 49_999_388 }
+    ]
+  },
+  { network: 'mainnet' }
+);
+ok(staticPayoutClassified !== null, 'classifyPoolPayoutTx detects static batched pool payout');
+eq(staticPayoutClassified.coinbaseInputCount, 2, 'static payout coinbase count');
+eq(staticPayoutClassified.recipientCount, 3, 'static payout recipient count');
+eq(staticPayoutClassified.minLagBlocks, 28, 'static payout min lag');
+ok(/static-address/i.test(staticPayoutClassified.pattern), 'static payout pattern label');
+
+// Rotating-address pool payout with change carry-over (like 3d6cc2bb...)
+const rotPayoutClassified = classifyPoolPayoutTx(
+  {
+    block_height: 1150,
+    is_coinbase: false,
+    fee: 827,
+    inputs: [
+      { height: 1109, tx_index: 3, out_index: 1, addr_version: 1, addr_hash: rotChange, amount: 12_679_885 },
+      { height: 1125, tx_index: 0, out_index: 0, addr_version: 1, addr_hash: rotPoolB, amount: 100_000_000 }
+    ],
+    outputs: [
+      { index: 0, addr_version: 1, addr_hash: miner1, amount: 40_000_000 },
+      { index: 1, addr_version: 1, addr_hash: miner2, amount: 30_000_000 },
+      { index: 2, addr_version: 1, addr_hash: miner3, amount: 22_679_058 },
+      { index: 3, addr_version: 1, addr_hash: miner4, amount: 20_000_000 }
+    ]
+  },
+  { network: 'mainnet' }
+);
+ok(rotPayoutClassified !== null, 'classifyPoolPayoutTx detects rotating pool payout');
+eq(rotPayoutClassified.coinbaseInputCount, 1, 'rotating payout coinbase count');
+eq(rotPayoutClassified.nonCoinbaseInputCount, 1, 'rotating payout change input count');
+eq(rotPayoutClassified.minLagBlocks, 25, 'rotating payout min lag');
+ok(/change carry-over/i.test(rotPayoutClassified.pattern), 'rotating payout pattern label');
+
+// Solo miner consolidation (2 coinbases -> 1 output) must NOT be classified as a pool payout
+const soloConsolidation = classifyPoolPayoutTx({
+  block_height: 1140,
+  is_coinbase: false,
+  fee: 500,
+  inputs: [
+    { height: 1100, tx_index: 0, out_index: 0, addr_version: 1, addr_hash: soloHash, amount: 100_000_000 },
+    { height: 1105, tx_index: 0, out_index: 0, addr_version: 1, addr_hash: soloHash, amount: 100_000_000 }
+  ],
+  outputs: [{ index: 0, addr_version: 2, addr_hash: soloHash, amount: 199_999_500 }]
+});
+eq(soloConsolidation, null, 'solo consolidation not misclassified as pool payout');
+
+// Full mining analytics clustering (static pool + rotating pool linked by change & shared recipients + solo miner)
+const miningResult = buildMiningAnalytics(
+  {
+    coinbases: [
+      { h: 1, ts: 10_000, addr: `1:${staticPoolHash}`, a: '100000000', fee: '0', outCount: 1 },
+      { h: 2, ts: 10_300, addr: `1:${staticPoolHash}`, a: '100000000', fee: '0', outCount: 1 },
+      { h: 3, ts: 10_600, addr: `1:${rotPoolA}`, a: '100000000', fee: '0', outCount: 1 },
+      { h: 4, ts: 10_900, addr: `1:${rotPoolB}`, a: '100000000', fee: '0', outCount: 1 },
+      { h: 5, ts: 11_200, addr: `1:${soloHash}`, a: '100000000', fee: '0', outCount: 1 },
+      { h: 6, ts: 11_500, addr: `1:${soloHash}`, a: '100000000', fee: '0', outCount: 1 }
+    ],
+    spends: [
+      {
+        bh: 30,
+        txIndex: 1,
+        ts: 19_000,
+        txid: '11'.repeat(32),
+        cbHeights: [1],
+        cbCount: 1,
+        nonCbCount: 0,
+        inAddrs: [`1:${staticPoolHash}`],
+        outCount: 3,
+        extOutCount: 3,
+        totalOut: '99999000',
+        fee: '1000',
+        bytes: 500,
+        isPoolPayout: true,
+        outputs: [
+          { idx: 0, v: 1, h: miner1, a: '40000000', self: false },
+          { idx: 1, v: 1, h: miner2, a: '35000000', self: false },
+          { idx: 2, v: 1, h: miner3, a: '24999000', self: false }
+        ]
+      },
+      {
+        bh: 31,
+        txIndex: 1,
+        ts: 19_300,
+        txid: '22'.repeat(32),
+        cbHeights: [3],
+        cbCount: 1,
+        nonCbCount: 0,
+        inAddrs: [`1:${rotPoolA}`],
+        outCount: 4,
+        extOutCount: 4,
+        totalOut: '99999000',
+        fee: '1000',
+        bytes: 550,
+        isPoolPayout: true,
+        outputs: [
+          { idx: 0, v: 1, h: miner1, a: '30000000', self: false },
+          { idx: 1, v: 1, h: rotChange, a: '10000000', self: false },
+          { idx: 2, v: 1, h: miner2, a: '30000000', self: false },
+          { idx: 3, v: 1, h: miner4, a: '29999000', self: false }
+        ]
+      },
+      {
+        bh: 32,
+        txIndex: 1,
+        ts: 19_600,
+        txid: '33'.repeat(32),
+        cbHeights: [4],
+        cbCount: 1,
+        nonCbCount: 1,
+        inAddrs: [`1:${rotChange}`, `1:${rotPoolB}`],
+        outCount: 3,
+        extOutCount: 3,
+        totalOut: '109999000',
+        fee: '1000',
+        bytes: 600,
+        isPoolPayout: true,
+        changeFromTxids: ['22'.repeat(32)],
+        changeOutpoints: ['31:1:1'],
+        outputs: [
+          { idx: 0, v: 1, h: miner1, a: '50000000', self: false },
+          { idx: 1, v: 1, h: miner2, a: '35000000', self: false },
+          { idx: 2, v: 1, h: miner4, a: '24999000', self: false }
+        ]
+      }
+    ],
+    utxos: [
+      { v: 1, h: staticPoolHash, a: '100000000', bh: 2, cb: 1 }, // unspent pool treasury
+      { v: 1, h: soloHash, a: '100000000', bh: 5, cb: 1 }, // mature at syncedHeight 28 (28+1 >= 5+24)
+      { v: 1, h: soloHash, a: '100000000', bh: 6, cb: 1 } // immature at syncedHeight 28 (28+1 < 6+24)
+    ]
+  },
+  { network: 'mainnet', range: 'all', tipHeight: 28, syncedHeight: 28, coinbaseMaturity: 24 }
+);
+
+eq(miningResult.summary.windowBlocks, 6, 'mining total blocks');
+eq(miningResult.summary.windowPoolBlocks, 4, 'mining pool blocks (includes unspent block 2 of static pool + both rotating blocks)');
+eq(miningResult.summary.windowSoloBlocks, 2, 'mining solo blocks');
+ok(Math.abs(miningResult.summary.poolSharePct - (4 / 6) * 100) < 0.01, 'mining pool share pct');
+eq(miningResult.summary.totalPools, 2, 'mining clustered into 2 distinct pools (static + rotating)');
+eq(miningResult.summary.totalSolo, 1, 'mining 1 solo miner');
+eq(miningResult.summary.poolTreasuryGrains, '100000000', 'mining pool treasury');
+eq(miningResult.summary.soloTreasuryGrains, '200000000', 'mining solo treasury');
+eq(miningResult.summary.soloMatureGrains, '100000000', 'mining solo mature treasury');
+eq(miningResult.summary.soloImmatureGrains, '100000000', 'mining solo immature treasury');
+eq(miningResult.summary.totalPoolPayouts, 3, 'mining 3 pool payouts detected');
+// Check that output 1 (rotChange) of tx 22..22 was retroactively tagged as pool change!
+const tx22 = miningResult.payouts.find((p) => p.txid === '22'.repeat(32));
+ok(Boolean(tx22), 'mining payout tx22 present');
+eq(tx22.changeOutputs, 1, 'mining payout tx22 detected 1 pool change output');
+eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
 
 console.log(`unit verification passed (${checks} assertions)`);

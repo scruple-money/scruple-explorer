@@ -202,7 +202,7 @@
       message={error}
       code={code}
       hints={[
-        'Scruple addresses start with xsl1: (single-key) or xsl2: (multisig) followed by 64 hex characters.',
+        'Scruple addresses use Bech32m (xsl1… mainnet, txsl1… testnet, dxsl1… devnet) or legacy hex (xsl1: / xsl2: followed by 64 hex characters).',
         'Address history is computed on demand by the node and can be slow on large chains.',
         'Pruned nodes may omit history below their prune height.'
       ]}
@@ -221,6 +221,9 @@
       <div class="mp-title-actions">
         <span class="badge blue">xsl{address.version}</span>
         <span class="badge">{address.version === 1 ? 'single-key SQIsign' : 'M-of-N SQIsign multisig'}</span>
+        {#if address.format === 'bech32m'}
+          <span class="badge">Bech32m</span>
+        {/if}
         {#if pendingEntries.length > 0}
           <span class="val-pill sm gold">{pendingEntries.length} pending</span>
         {/if}
@@ -233,6 +236,18 @@
         </button>
       </div>
     </div>
+
+    {#if address.format === 'bech32m' && address.legacy}
+      <div class="alt-address mono tiny">
+        <span class="muted">Legacy format:</span>
+        <HashLink value={address.legacy} kind="address" head={14} tail={10} />
+      </div>
+    {:else if address.format === 'legacy' && address.bech32m}
+      <div class="alt-address mono tiny">
+        <span class="muted">Bech32m format:</span>
+        <HashLink value={address.bech32m} kind="address" head={16} tail={10} />
+      </div>
+    {/if}
 
     {#if address.historyUnavailable}
       <div class="warning mb-2">
@@ -528,6 +543,14 @@
   .title-kind {
     color: var(--muted);
     font-weight: 400;
+  }
+
+  .alt-address {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin: -0.35rem 0 0.85rem;
   }
 
   .balance-hero {

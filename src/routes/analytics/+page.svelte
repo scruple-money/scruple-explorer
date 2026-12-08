@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { replaceState } from '$app/navigation';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
+  import HashLink from '$lib/components/HashLink.svelte';
   import NodeWorldMap from '$lib/components/NodeWorldMap.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
   import TimeSeriesChart from '$lib/components/TimeSeriesChart.svelte';
@@ -17,6 +18,7 @@
     formatCount,
     formatDuration,
     formatFeeRate,
+    formatGrains,
     formatHashrate,
     formatWork,
     formatXsl,
@@ -39,6 +41,13 @@
   let feeMode = $state('rate'); // 'rate' | 'total'
   let nodeFilter = $state('all'); // 'all' | 'reachable' | 'connected' | 'private'
   let nodeQuery = $state('');
+  let richTypeFilter = $state('all'); // 'all' | 'v1' | 'v2'
+  let richQuery = $state('');
+  let richPage = $state(0);
+  const RICH_PAGE_SIZE = 25;
+  let minerTypeFilter = $state('all'); // 'all' | 'pool' | 'solo'
+  let minerSort = $state('blocks'); // 'blocks' | 'treasury'
+  let expandedPayouts = $state({});
 
   $effect(() => {
     analytics = data.analytics;
@@ -56,8 +65,82 @@
   let nodeSummary = $derived(nodesData?.summary ?? null);
   let nodeList = $derived(nodesData?.nodes ?? []);
   let nodeHistory = $derived(analytics?.nodeHistory ?? []);
+  let richList = $derived(analytics?.richList ?? null);
+  let richSummary = $derived(richList?.summary ?? null);
+  let richStatus = $derived(richList?.status ?? null);
+  let richTiers = $derived(richList?.tiers ?? []);
+  let richEntries = $derived(richList?.entries ?? []);
+  let mining = $derived(analytics?.mining ?? null);
+  let miningSummary = $derived(mining?.summary ?? null);
+  let miningStatus = $derived(mining?.status ?? null);
+  let miningTrend = $derived(mining?.trend ?? null);
+  let miningEntities = $derived(mining?.entities ?? []);
+  let miningPayouts = $derived(mining?.payouts ?? []);
   let health = $derived(analytics?.health ?? null);
   let mempool = $derived(analytics?.mempool ?? null);
+
+  let filteredMiners = $derived.by(() => {
+    const list = miningEntities.filter((e) => {
+      if (minerTypeFilter === 'pool' && e.type !== 'pool') return false;
+      if (minerTypeFilter === 'solo' && e.type !== 'solo') return false;
+      return true;
+    });
+    if (minerSort === 'treasury') {
+      return list.slice().sort((a, b) => {
+        const ta = BigInt(a.treasuryGrains || '0');
+        const tb = BigInt(b.treasuryGrains || '0');
+        if (tb !== ta) return tb > ta ? 1 : -1;
+        return b.windowBlocks - a.windowBlocks;
+      });
+    }
+    return list;
+  });
+
+  let maxMinerShare = $derived(
+    filteredMiners.length > 0
+      ? Math.max(1, ...filteredMiners.map((e) => Number(e.windowSharePct) || 0))
+      : 100
+  );
+
+  function togglePayoutBreakdown(txid) {
+    if (expandedPayouts[txid]) {
+      const next = { ...expandedPayouts };
+      delete next[txid];
+      expandedPayouts = next;
+    } else {
+      expandedPayouts = { ...expandedPayouts, [txid]: true };
+    }
+  }
+
+  let filteredRichList = $derived.by(() => {
+    const q = richQuery.trim().toLowerCase();
+    return richEntries.filter((entry) => {
+      if (richTypeFilter === 'v1' && entry.version !== 1) return false;
+      if (richTypeFilter === 'v2' && entry.version !== 2) return false;
+      if (!q) return true;
+      const hay = [entry.address, entry.bech32m, entry.legacy, entry.hash]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  });
+
+  let richTotalPages = $derived(Math.max(1, Math.ceil(filteredRichList.length / RICH_PAGE_SIZE)));
+  let safeRichPage = $derived(Math.min(richPage, richTotalPages - 1));
+  let pagedRichList = $derived(
+    filteredRichList.slice(safeRichPage * RICH_PAGE_SIZE, (safeRichPage + 1) * RICH_PAGE_SIZE)
+  );
+  let maxRichShare = $derived(
+    richEntries.length > 0 ? Math.max(1, Number(richEntries[0].supplyPct) || 1) : 100
+  );
+
+  function formatSharePct(pct) {
+    const n = Number(pct);
+    if (!Number.isFinite(n) || n <= 0) return '0%';
+    if (n < 0.01) return '< 0.01%';
+    return `${n.toFixed(2)}%`;
+  }
 
   let feePointsXsl = $derived(
     points.map((p) => ({
@@ -204,7 +287,7 @@
 
 <SeoHead
   title="Network Analytics — Scruple Explorer"
-  description="Live Scruple (XSL / ℈) network analytics: transactions per second, hashrate, difficulty, mining fee rates, block utilization, node count, and geographic node distribution."
+  description="Live Scruple (XSL / ℈) network analytics: transactions per second, hashrate, difficulty, mining fee rates, block utilization, address rich list, node count, and geographic node distribution."
   path={withBase('/analytics')}
 />
 
@@ -669,6 +752,727 @@
       </div>
     </div>
 
+    <!-- Mining & Pools Section -->
+    {#if mining}
+      <div class="box mt-3">
+        <div class="box-title nodes-head">
+          <div class="rich-title-wrap">
+            <span>Mining &amp; Pools</span>
+            <span class="mono tiny muted">
+              {#if miningStatus?.pruned}
+                pruned below #{formatCount(miningStatus.prunedBelowHeight)}
+              {:else if miningStatus?.verboseUnsupported}
+                verbose block RPC required
+              {:else if miningStatus && !miningStatus.complete}
+                indexing #{formatCount(miningStatus.syncedHeight)} / #{formatCount(miningStatus.tipHeight)} ({miningStatus.progressPct.toFixed(0)}%)
+              {:else if miningSummary}
+                {RANGE_LABELS[range]} window · {formatCount(miningSummary.windowBlocks)} block{miningSummary.windowBlocks === 1 ? '' : 's'}
+                · maturity {formatCount(miningStatus?.coinbaseMaturity ?? 24)} blocks
+              {/if}
+            </span>
+          </div>
+          {#if miningSummary && miningSummary.windowBlocks > 0}
+            <div class="mining-pills mono tiny">
+              <span class="badge purple-tag">Pools {formatSharePct(miningSummary.poolSharePct)}</span>
+              <span class="badge green">Solo {formatSharePct(miningSummary.soloSharePct)}</span>
+              {#if miningSummary.nakamotoCoefficient > 0}
+                <span class="badge" title="Minimum distinct mining entities controlling >50% of blocks in this window">
+                  Nakamoto {formatCount(miningSummary.nakamotoCoefficient)}
+                </span>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        {#if miningStatus?.pruned}
+          <div class="empty-state">
+            <strong>Mining &amp; pool analytics unavailable on pruned node</strong>
+            <p>
+              This node is pruned below block #{formatCount(miningStatus.prunedBelowHeight)}, so the explorer cannot
+              replay historical coinbase outputs and pool payouts from block #1.
+            </p>
+          </div>
+        {:else if miningStatus?.verboseUnsupported}
+          <div class="empty-state">
+            <strong>Verbose block decoding unavailable</strong>
+            <p>
+              The connected node did not return decoded transactions for <code>get_block(verbose: true)</code>.
+            </p>
+          </div>
+        {:else if miningSummary}
+          {#if miningStatus && !miningStatus.complete}
+            <div class="note mb-2">
+              Indexing coinbase &amp; payout history in the background:
+              <strong>{formatCount(miningStatus.syncedHeight)}</strong> / <strong>{formatCount(miningStatus.tipHeight)}</strong> blocks
+              ({miningStatus.progressPct.toFixed(1)}%).
+            </div>
+          {/if}
+
+          <!-- Solo vs Pool stacked dominance bar -->
+          {#if miningSummary.windowBlocks > 0}
+            <div class="mining-split-card">
+              <div class="mining-split-head mono small">
+                <span>
+                  <span class="swatch pool-swatch"></span>
+                  <strong>Mining Pools</strong>
+                  <span class="muted">
+                    {formatSharePct(miningSummary.poolSharePct)} ({formatCount(miningSummary.windowPoolBlocks)} blocks)
+                  </span>
+                </span>
+                <span>
+                  <span class="swatch solo-swatch"></span>
+                  <strong>Solo Miners</strong>
+                  <span class="muted">
+                    {formatSharePct(miningSummary.soloSharePct)} ({formatCount(miningSummary.windowSoloBlocks)} blocks)
+                  </span>
+                </span>
+              </div>
+              <div class="split-track" role="img" aria-label={`Mining pools ${formatSharePct(miningSummary.poolSharePct)} vs solo miners ${formatSharePct(miningSummary.soloSharePct)}`}>
+                {#if miningSummary.poolSharePct > 0}
+                  <div class="split-seg pool-seg" style={`width: ${miningSummary.poolSharePct}%`}></div>
+                {/if}
+                {#if miningSummary.soloSharePct > 0}
+                  <div class="split-seg solo-seg" style={`width: ${miningSummary.soloSharePct}%`}></div>
+                {/if}
+              </div>
+              <div class="mining-split-foot mono tiny muted">
+                <span>
+                  All-time: {formatSharePct(miningSummary.allPoolSharePct)} pools ({formatCount(miningSummary.allPoolBlocks)})
+                  · {formatSharePct(100 - miningSummary.allPoolSharePct)} solo ({formatCount(miningSummary.allSoloBlocks)})
+                </span>
+                {#if miningSummary.windowImmatureBlocks > 0}
+                  <span>
+                    {formatCount(miningSummary.windowImmatureBlocks)} immature block{miningSummary.windowImmatureBlocks === 1 ? '' : 's'} (&lt;{formatCount(miningStatus?.coinbaseMaturity ?? 24)} confs)
+                  </span>
+                {/if}
+              </div>
+            </div>
+          {/if}
+
+          <!-- Mining KPI cards -->
+          <div class="mining-kpi-grid mt-2">
+            <div class="rich-kpi">
+              <span class="label">Total Miner Treasuries</span>
+              <span class="value mono">{formatXsl(miningSummary.totalTreasuryGrains)}</span>
+              <span class="sub mono">
+                {formatSharePct(miningSummary.totalTreasurySupplyPct)} of circulating supply
+              </span>
+            </div>
+
+            <div class="rich-kpi">
+              <span class="label">Pool Treasuries</span>
+              <span class="value mono">{formatXsl(miningSummary.poolTreasuryGrains)}</span>
+              <span class="sub mono">
+                {formatXsl(miningSummary.poolMatureGrains)} mature · {formatXsl(miningSummary.poolImmatureGrains)} immature
+              </span>
+            </div>
+
+            <div class="rich-kpi">
+              <span class="label">Solo Miner Treasuries</span>
+              <span class="value mono">{formatXsl(miningSummary.soloTreasuryGrains)}</span>
+              <span class="sub mono">
+                {formatXsl(miningSummary.soloMatureGrains)} mature · {formatXsl(miningSummary.soloImmatureGrains)} immature
+              </span>
+            </div>
+
+            <div class="rich-kpi">
+              <span class="label">Coinbase HODL Rate</span>
+              <span class="value mono">{formatSharePct(miningSummary.coinbaseHodlPct)}</span>
+              <span class="sub mono">
+                {formatXsl(miningSummary.untouchedCoinbaseGrains)} untouched ({formatCount(miningSummary.untouchedCoinbaseUtxos)} UTXOs)
+              </span>
+            </div>
+
+            <div class="rich-kpi">
+              <span class="label">Detected Pool Payouts</span>
+              <span class="value mono">{formatCount(miningSummary.totalPoolPayouts)} txs</span>
+              <span class="sub mono">
+                {formatXsl(miningSummary.totalPoolDistributedGrains)} to {formatCount(miningSummary.uniquePoolMinersPaid)} miners
+              </span>
+            </div>
+
+            <div class="rich-kpi">
+              <span class="label">Miner Decentralization</span>
+              <span class="value mono">
+                {formatCount(miningSummary.activePools)} pool{miningSummary.activePools === 1 ? '' : 's'} · {formatCount(miningSummary.activeSolo)} solo
+              </span>
+              <span class="sub mono">
+                {#if miningSummary.medianPoolPayoutLagBlocks !== null}
+                  median pool payout lag {Math.round(miningSummary.medianPoolPayoutLagBlocks)} blks
+                {:else if miningSummary.medianSpendLagBlocks !== null}
+                  median coinbase spend lag {Math.round(miningSummary.medianSpendLagBlocks)} blks
+                {:else}
+                  {formatCount(miningSummary.uniqueWindowCoinbaseAddrs)} unique coinbase addrs
+                {/if}
+              </span>
+            </div>
+          </div>
+
+          <!-- Pool vs Solo Share Over Time Chart -->
+          {#if (miningTrend?.points?.length ?? 0) >= 2}
+            <div class="mining-subbox mt-3">
+              <div class="subhead mb-1">
+                <h3>Pool vs. Solo Block Share Over Time</h3>
+                <span class="mono tiny muted">
+                  bucket {formatDuration(miningTrend.bucketSeconds)} · {formatCount(miningSummary.windowBlocks)} blocks
+                </span>
+              </div>
+              <TimeSeriesChart
+                points={miningTrend.points}
+                spanSeconds={miningTrend.spanSeconds}
+                ariaLabel="Mining pool versus solo miner block share over time"
+                yFormat={(v) => `${Math.round(v)}%`}
+                height={190}
+                series={[
+                  {
+                    key: 'poolSharePct',
+                    label: 'Mining Pools (%)',
+                    color: '#a78bfa',
+                    area: true,
+                    format: (v) => `${Number(v).toFixed(1)}%`
+                  },
+                  {
+                    key: 'soloSharePct',
+                    label: 'Solo Miners (%)',
+                    color: '#83fd00',
+                    dashed: true,
+                    format: (v) => `${Number(v).toFixed(1)}%`
+                  }
+                ]}
+                tooltipExtra={(pt) => [
+                  { label: 'Total blocks', value: formatCount(pt.blocks ?? 0) },
+                  { label: 'Pool blocks', value: formatCount(pt.poolBlocks ?? 0) },
+                  { label: 'Solo blocks', value: formatCount(pt.soloBlocks ?? 0) }
+                ]}
+              />
+            </div>
+          {/if}
+
+          <!-- Top Miners & Pools Table -->
+          <div class="mining-subbox mt-3">
+            <div class="subhead nodes-head">
+              <div class="rich-title-wrap">
+                <h3>Miners &amp; Pools ({formatCount(filteredMiners.length)})</h3>
+                <span class="mono tiny muted">
+                  clustered via payout behavior, change chains &amp; co-spends
+                </span>
+              </div>
+              <div class="nodes-controls">
+                <div class="mini-toggle" role="group" aria-label="Filter miners by type">
+                  <button type="button" class:active={minerTypeFilter === 'all'} onclick={() => (minerTypeFilter = 'all')}>
+                    All ({formatCount(miningEntities.length)})
+                  </button>
+                  <button type="button" class:active={minerTypeFilter === 'pool'} onclick={() => (minerTypeFilter = 'pool')}>
+                    Pools ({formatCount(miningSummary.totalPools)})
+                  </button>
+                  <button type="button" class:active={minerTypeFilter === 'solo'} onclick={() => (minerTypeFilter = 'solo')}>
+                    Solo ({formatCount(miningSummary.totalSolo)})
+                  </button>
+                </div>
+                <div class="mini-toggle" role="group" aria-label="Sort miners">
+                  <button type="button" class:active={minerSort === 'blocks'} onclick={() => (minerSort = 'blocks')}>
+                    By Blocks
+                  </button>
+                  <button type="button" class:active={minerSort === 'treasury'} onclick={() => (minerSort = 'treasury')}>
+                    By Treasury
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {#if filteredMiners.length === 0}
+              <p class="small muted mt-2">No mining entities match the selected filter.</p>
+            {:else}
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="rank-col">#</th>
+                      <th>Miner / Pool</th>
+                      <th class="num">Blocks ({RANGE_LABELS[range]})</th>
+                      <th class="bar-cell">Share</th>
+                      <th class="num">Est. Hashrate</th>
+                      <th class="num">Treasury</th>
+                      <th class="num">UTXOs</th>
+                      <th class="num">Retained</th>
+                      <th class="num">Last Block</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each filteredMiners.slice(0, 25) as ent, idx (ent.id)}
+                      <tr>
+                        <td class="rank-col mono">
+                          <span class="rank-num" class:top3={idx < 3}>{idx + 1}</span>
+                        </td>
+                        <td>
+                          <div class="rich-addr-cell">
+                            {#if ent.type === 'pool'}
+                              <span class="badge purple-tag">{ent.label ?? 'Pool'}</span>
+                            {:else}
+                              <span class="badge green">Solo</span>
+                            {/if}
+                            <HashLink value={ent.address} kind="address" head={10} tail={8} />
+                            {#if ent.rotating}
+                              <span class="badge" title={`Cluster spans ${ent.addressCount} rotated addresses`}>
+                                {formatCount(ent.addressCount)} addrs
+                              </span>
+                            {/if}
+                            {#if ent.version === 2}
+                              <span class="badge blue" title="M-of-N SQIsign multisig">v2</span>
+                            {/if}
+                          </div>
+                        </td>
+                        <td class="num mono" title={`${formatCount(ent.allBlocks)} blocks all-time (${formatSharePct(ent.allSharePct)})`}>
+                          <strong>{formatCount(ent.windowBlocks)}</strong>
+                          <span class="muted tiny"> ({formatSharePct(ent.windowSharePct)})</span>
+                        </td>
+                        <td class="bar-cell">
+                          <div class="dist-bar">
+                            <div
+                              class="dist-fill"
+                              class:pool-fill={ent.type === 'pool'}
+                              class:solo-fill={ent.type === 'solo'}
+                              style={`width: ${ent.windowSharePct > 0 ? Math.max(3, Math.min(100, (ent.windowSharePct / maxMinerShare) * 100)) : 0}%`}
+                            ></div>
+                          </div>
+                        </td>
+                        <td class="num mono">
+                          {ent.estHashrate ? formatHashrate(ent.estHashrate) : '—'}
+                        </td>
+                        <td
+                          class="num mono strong"
+                          title={`Mature: ${formatXsl(ent.matureTreasuryGrains)} · Immature: ${formatXsl(ent.immatureTreasuryGrains)} · ${formatSharePct(ent.treasurySupplyPct)} of supply`}
+                        >
+                          {formatXsl(ent.treasuryGrains)}
+                        </td>
+                        <td class="num mono">{formatCount(ent.treasuryUtxos)}</td>
+                        <td
+                          class="num mono muted"
+                          title={`Treasury / all-time mined (${formatXsl(ent.allMinedGrains)})`}
+                        >
+                          {formatSharePct(ent.retentionPct)}
+                        </td>
+                        <td class="num mono">
+                          {#if ent.lastBlockHeight > 0}
+                            <a class="row-link" href={withBase(`/block/${ent.lastBlockHeight}`)}>
+                              #{formatCount(ent.lastBlockHeight)}
+                            </a>
+                          {:else}
+                            <span class="muted">—</span>
+                          {/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Deciphered Pool Payout Transactions -->
+          <div class="mining-subbox mt-3">
+            <div class="subhead nodes-head">
+              <div class="rich-title-wrap">
+                <h3>Deciphered Mining Pool Payouts ({formatCount(miningPayouts.length)})</h3>
+                <span class="mono tiny muted">
+                  coinbase-funded multi-recipient batch payouts ({formatCount(miningSummary.totalPoolPayouts)} total detected)
+                </span>
+              </div>
+            </div>
+
+            {#if miningPayouts.length === 0}
+              <p class="small muted mt-2">
+                No coinbase-funded multi-miner pool payout transactions have been observed on-chain yet.
+              </p>
+            {:else}
+              <div class="table-wrap mt-2">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Payout Transaction</th>
+                      <th>Pool</th>
+                      <th>Coinbase Funding</th>
+                      <th class="num">Miners Paid</th>
+                      <th class="num">Distributed</th>
+                      <th class="num">Payout Lag</th>
+                      <th class="num">Fee</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each miningPayouts as payout (payout.txid)}
+                      {@const isOpen = Boolean(expandedPayouts[payout.txid])}
+                      <tr>
+                        <td>
+                          <div class="payout-tx-cell">
+                            <HashLink value={payout.txid} kind="tx" head={10} tail={8} />
+                            <span class="mono tiny muted">
+                              <a class="row-link" href={withBase(`/block/${payout.blockHeight}`)}>
+                                #{formatCount(payout.blockHeight)}
+                              </a>
+                              {#if payout.timestamp}
+                                · {formatAge(payout.timestamp)}
+                              {/if}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="rich-addr-cell">
+                            <span class="badge purple-tag">{payout.poolLabel}</span>
+                            <span class="badge">{payout.poolRotating ? 'Rotating' : 'Static'}</span>
+                          </div>
+                        </td>
+                        <td class="mono tiny">
+                          <div>
+                            <strong>{formatCount(payout.coinbaseCount)}</strong> cb{payout.coinbaseCount === 1 ? '' : 's'}
+                            {#if payout.changeInputCount > 0}
+                              <span class="muted"> + {formatCount(payout.changeInputCount)} change</span>
+                            {/if}
+                          </div>
+                          {#if payout.minCoinbaseHeight !== null}
+                            <div class="muted">
+                              {#if payout.minCoinbaseHeight === payout.maxCoinbaseHeight}
+                                from #{formatCount(payout.minCoinbaseHeight)}
+                              {:else}
+                                #{formatCount(payout.minCoinbaseHeight)}–#{formatCount(payout.maxCoinbaseHeight)}
+                              {/if}
+                            </div>
+                          {/if}
+                        </td>
+                        <td class="num mono">
+                          <strong>{formatCount(payout.minersPaid)}</strong>
+                          {#if payout.changeOutputs > 0}
+                            <span class="muted tiny"> (+{formatCount(payout.changeOutputs)} chg)</span>
+                          {/if}
+                        </td>
+                        <td class="num mono" title={`Avg per miner: ${formatXsl(payout.avgPayoutGrains)}`}>
+                          <strong>{formatXsl(payout.distributedGrains)}</strong>
+                          <div class="tiny muted">avg {formatXsl(payout.avgPayoutGrains)}</div>
+                        </td>
+                        <td class="num mono">
+                          {#if payout.minLagBlocks !== null}
+                            {formatCount(payout.minLagBlocks)}
+                            {#if payout.avgLagBlocks !== null && Math.round(payout.avgLagBlocks) !== payout.minLagBlocks}
+                              <span class="muted tiny"> (avg {Math.round(payout.avgLagBlocks)})</span>
+                            {/if}
+                            <span class="muted tiny"> blks</span>
+                          {:else}
+                            —
+                          {/if}
+                        </td>
+                        <td class="num mono muted" title={formatGrains(payout.feeGrains)}>
+                          {formatXsl(payout.feeGrains)}
+                        </td>
+                        <td class="num">
+                          <button
+                            type="button"
+                            class="btn sm ghost"
+                            onclick={() => togglePayoutBreakdown(payout.txid)}
+                          >
+                            {isOpen ? 'Hide ▴' : 'Decode ▾'}
+                          </button>
+                        </td>
+                      </tr>
+                      {#if isOpen}
+                        <tr class="payout-detail-row">
+                          <td colspan="8">
+                            <div class="payout-breakdown">
+                              <div class="payout-breakdown-head mono tiny muted">
+                                <span>
+                                  Source coinbase blocks:
+                                  {#each payout.coinbaseHeights as ch, ci}
+                                    {#if ci > 0}, {/if}<a class="row-link" href={withBase(`/block/${ch}`)}>#{formatCount(ch)}</a>
+                                  {/each}
+                                </span>
+                                <span>
+                                  {formatBytes(payout.bytes)} · {formatCount(payout.recipients.length)} outputs
+                                  · <a class="row-link" href={withBase(`/tx/${payout.txid}`)}>Full tx flow →</a>
+                                </span>
+                              </div>
+                              <div class="payout-recip-grid mt-2">
+                                {#each payout.recipients as r, ri}
+                                  <div class="recip-row" class:is-change={r.isPoolChange}>
+                                    <span class="mono tiny muted">#{ri + 1}</span>
+                                    <div class="recip-addr">
+                                      <HashLink value={r.address} kind="address" head={10} tail={8} />
+                                      {#if r.isPoolChange}
+                                        <span class="badge gold" title="Output was later co-spent alongside a coinbase in a subsequent pool payout">
+                                          Pool change
+                                        </span>
+                                      {/if}
+                                    </div>
+                                    <span class="mono strong" title={formatGrains(r.amountGrains)}>
+                                      {formatXsl(r.amountGrains)}
+                                    </span>
+                                    <span class="mono tiny muted recip-share">
+                                      {r.isPoolChange ? 'change' : formatSharePct(r.sharePct)}
+                                    </span>
+                                  </div>
+                                {/each}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+          </div>
+
+          <p class="box-note">
+            <strong>Pool detection heuristic:</strong> A transaction is deciphered as a mining pool payout when
+            it spends one or more coinbase outputs and fans out to ≥ 3 distinct external recipient addresses.
+            Rotating-address pools are clustered via co-spent inputs, change carry-over outputs across payouts,
+            and shared miner recipients (≥ 2 common addresses). Newly mined immature blocks from unseen rotating
+            addresses are attributed to pools once they mature and distribute.
+          </p>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Rich List Section -->
+    {#if richList}
+      <div class="box mt-3">
+        <div class="box-title nodes-head">
+          <div class="rich-title-wrap">
+            <span>Rich List</span>
+            <span class="mono tiny muted">
+              {#if richStatus?.pruned}
+                pruned below #{formatCount(richStatus.prunedBelowHeight)}
+              {:else if richStatus?.verboseUnsupported}
+                verbose block RPC required
+              {:else if richStatus && !richStatus.complete}
+                indexing #{formatCount(richStatus.syncedHeight)} / #{formatCount(richStatus.tipHeight)} ({richStatus.progressPct.toFixed(0)}%)
+              {:else if richSummary}
+                top {formatCount(richEntries.length)} of {formatCount(richSummary.fundedAddresses)} funded address{richSummary.fundedAddresses === 1 ? '' : 'es'}
+                · synced to #{formatCount(richStatus?.syncedHeight ?? 0)}
+              {/if}
+            </span>
+          </div>
+
+          {#if !richStatus?.pruned && !richStatus?.verboseUnsupported && richEntries.length > 0}
+            <div class="nodes-controls">
+              <div class="mini-toggle" role="group" aria-label="Filter rich list by address type">
+                <button
+                  type="button"
+                  class:active={richTypeFilter === 'all'}
+                  onclick={() => {
+                    richTypeFilter = 'all';
+                    richPage = 0;
+                  }}
+                >
+                  All ({formatCount(richEntries.length)})
+                </button>
+                <button
+                  type="button"
+                  class:active={richTypeFilter === 'v1'}
+                  onclick={() => {
+                    richTypeFilter = 'v1';
+                    richPage = 0;
+                  }}
+                >
+                  Single-key
+                </button>
+                <button
+                  type="button"
+                  class:active={richTypeFilter === 'v2'}
+                  onclick={() => {
+                    richTypeFilter = 'v2';
+                    richPage = 0;
+                  }}
+                >
+                  Multisig ({formatCount(richSummary?.multisigAddresses ?? 0)})
+                </button>
+              </div>
+              <input
+                class="node-search"
+                type="search"
+                placeholder="Filter Bech32m or legacy…"
+                value={richQuery}
+                oninput={(e) => {
+                  richQuery = e.currentTarget.value;
+                  richPage = 0;
+                }}
+              />
+            </div>
+          {/if}
+        </div>
+
+        {#if richStatus?.pruned}
+          <div class="empty-state">
+            <strong>Rich list unavailable on pruned node</strong>
+            <p>
+              This node is pruned below block #{formatCount(richStatus.prunedBelowHeight)}, so the explorer cannot
+              replay historical outputs from block #1 to compute full address balances. Connect an unpruned node
+              for complete rich-list coverage.
+            </p>
+          </div>
+        {:else if richStatus?.verboseUnsupported}
+          <div class="empty-state">
+            <strong>Verbose block decoding unavailable</strong>
+            <p>
+              The connected node did not return decoded transactions for <code>get_block(verbose: true)</code>.
+              Upgrade the node build to enable rich-list indexing.
+            </p>
+          </div>
+        {:else}
+          {#if richStatus && !richStatus.complete}
+            <div class="note mb-2">
+              Indexing active UTXOs from genesis in the background:
+              <strong>{formatCount(richStatus.syncedHeight)}</strong> / <strong>{formatCount(richStatus.tipHeight)}</strong> blocks
+              ({richStatus.progressPct.toFixed(1)}%). Balances below reflect the ledger up to block #{formatCount(richStatus.syncedHeight)}.
+            </div>
+          {/if}
+
+          {#if richSummary}
+            <div class="rich-kpi-grid">
+              <div class="rich-kpi">
+                <span class="label">Funded Addresses</span>
+                <span class="value mono">{formatCount(richSummary.fundedAddresses)}</span>
+                <span class="sub mono">
+                  {formatCount(richSummary.singleKeyAddresses)} single-key · {formatCount(richSummary.multisigAddresses)} multisig
+                </span>
+              </div>
+
+              <div class="rich-kpi">
+                <span class="label">Indexed Supply</span>
+                <span class="value mono">{formatXsl(richSummary.circulatingSupplyGrains)}</span>
+                <span class="sub mono">{formatCount(richSummary.totalUtxos)} active UTXOs</span>
+              </div>
+
+              <div class="rich-kpi">
+                <span class="label">Top 10 Concentration</span>
+                <span class="value mono">{formatSharePct(richSummary.top10SharePct)}</span>
+                <span class="sub mono">
+                  top 50: {formatSharePct(richSummary.top50SharePct)} · top 100: {formatSharePct(richSummary.top100SharePct)}
+                </span>
+              </div>
+
+              <div class="rich-kpi">
+                <span class="label">Median Balance</span>
+                <span class="value mono">{formatXsl(richSummary.medianBalanceGrains)}</span>
+                <span class="sub mono">avg {formatXsl(richSummary.avgBalanceGrains)}</span>
+              </div>
+            </div>
+          {/if}
+
+          {#if richTiers.length > 0 && (richSummary?.fundedAddresses ?? 0) > 0}
+            <div class="rich-tiers">
+              {#each richTiers as tier}
+                <div class="tier-chip">
+                  <div class="tier-head">
+                    <span class="mono">{tier.label}</span>
+                    <span class="mono muted">{formatSharePct(tier.sharePct)}</span>
+                  </div>
+                  <div class="tier-bar">
+                    <div class="tier-fill" style={`width: ${tier.sharePct > 0 ? Math.max(3, tier.sharePct) : 0}%`}></div>
+                  </div>
+                  <div class="tier-sub mono tiny muted">
+                    {formatCount(tier.addresses)} addr{tier.addresses === 1 ? '' : 's'} · {formatXsl(tier.balanceGrains)}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if pagedRichList.length === 0}
+            <div class="empty-state">
+              <strong>{richEntries.length === 0 ? 'No funded addresses yet' : 'No matching addresses'}</strong>
+              <p>
+                {richEntries.length === 0
+                  ? 'Funded addresses appear once post-genesis blocks are mined and indexed.'
+                  : 'Try clearing the address filter or switching back to All.'}
+              </p>
+            </div>
+          {:else}
+            <div class="table-wrap mt-2">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="rank-col">#</th>
+                    <th>Address</th>
+                    <th class="num">Balance</th>
+                    <th class="num">% of Supply</th>
+                    <th class="bar-cell">Share</th>
+                    <th class="num">UTXOs</th>
+                    <th class="num">Last Output</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each pagedRichList as entry (entry.legacy)}
+                    <tr>
+                      <td class="rank-col mono">
+                        <span class="rank-num" class:top3={entry.rank <= 3}>{entry.rank}</span>
+                      </td>
+                      <td class="rich-addr-cell">
+                        <HashLink value={entry.address} kind="address" head={14} tail={10} />
+                        {#if entry.version === 2}
+                          <span class="badge blue" title="M-of-N SQIsign multisig">v2</span>
+                        {/if}
+                      </td>
+                      <td class="num mono strong" title={formatGrains(entry.balanceGrains)}>
+                        {formatXsl(entry.balanceGrains)}
+                      </td>
+                      <td class="num mono" title={`Cumulative top ${entry.rank}: ${formatSharePct(entry.cumulativePct)}`}>
+                        {formatSharePct(entry.supplyPct)}
+                      </td>
+                      <td class="bar-cell">
+                        <div class="dist-bar" title={`${formatSharePct(entry.supplyPct)} of circulating supply`}>
+                          <div
+                            class="dist-fill"
+                            style={`width: ${Math.max(3, Math.min(100, (entry.supplyPct / maxRichShare) * 100))}%`}
+                          ></div>
+                        </div>
+                      </td>
+                      <td class="num mono">{formatCount(entry.utxoCount)}</td>
+                      <td class="num mono">
+                        {#if entry.lastActiveHeight > 0}
+                          <a class="row-link" href={withBase(`/block/${entry.lastActiveHeight}`)}>
+                            #{formatCount(entry.lastActiveHeight)}
+                          </a>
+                        {:else}
+                          <span class="muted">—</span>
+                        {/if}
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+
+            {#if richTotalPages > 1}
+              <div class="pagination mt-2">
+                <button
+                  class="btn sm"
+                  type="button"
+                  disabled={safeRichPage === 0}
+                  onclick={() => (richPage = Math.max(0, safeRichPage - 1))}
+                >
+                  ← Prev
+                </button>
+                <span class="status mono">
+                  Showing {safeRichPage * RICH_PAGE_SIZE + 1}–{Math.min(
+                    (safeRichPage + 1) * RICH_PAGE_SIZE,
+                    filteredRichList.length
+                  )} of {formatCount(filteredRichList.length)}
+                </span>
+                <button
+                  class="btn sm"
+                  type="button"
+                  disabled={safeRichPage >= richTotalPages - 1}
+                  onclick={() => (richPage = Math.min(richTotalPages - 1, safeRichPage + 1))}
+                >
+                  Next →
+                </button>
+              </div>
+            {/if}
+          {/if}
+        {/if}
+      </div>
+    {/if}
+
     <!-- Node Geography Section -->
     <div class="box mt-3">
       <div class="box-title">
@@ -882,8 +1686,9 @@
     <!-- Methodology Note -->
     <p class="note mt-3">
       <strong>Explorer-only analytics:</strong> No modifications to the Scruple node software are used.
-      Chain metrics (TPS, hashrate, difficulty, block size, intervals, and mining fee rates) are computed
-      and cached by the explorer from standard node RPCs (<code>get_headers</code>, <code>get_block</code>,
+      Chain metrics (TPS, hashrate, difficulty, block size, intervals, mining fee rates, the
+      mining &amp; pool breakdown, and the address rich list) are computed and cached by the
+      explorer from standard node RPCs (<code>get_headers</code>, <code>get_block</code>,
       <code>info</code>, <code>mempool</code>). Node counts and geographic distribution combine the local
       node's <code>peers</code> RPC with a passive, read-only P2P crawler (<code>MSG_HELLO</code> with an
       empty listen address + <code>MSG_GET_PEERS</code>) and cached IP geolocation.
@@ -1067,9 +1872,290 @@
     border-color: var(--accent);
   }
 
+  .rich-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .rich-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .rich-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.7rem 0.85rem;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-width: 0;
+  }
+
+  .rich-kpi .label {
+    font-size: 0.66rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+
+  .rich-kpi .value {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .rich-kpi .sub {
+    font-size: 0.68rem;
+    color: var(--muted);
+  }
+
+  .rich-tiers {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .tier-chip {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding: 0.55rem 0.65rem;
+    background: rgba(0, 0, 0, 0.16);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-width: 0;
+  }
+
+  .tier-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.35rem;
+    font-size: 0.7rem;
+    color: var(--ink);
+  }
+
+  .tier-bar {
+    height: 5px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+
+  .tier-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--purple), var(--accent));
+    border-radius: 2px;
+  }
+
+  .tier-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rank-col {
+    width: 44px;
+    text-align: center;
+  }
+
+  .rank-num {
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .rank-num.top3 {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .rich-addr-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
+  .mining-pills {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .purple-tag {
+    background: var(--purple);
+    color: #fff;
+  }
+
+  .mining-split-card {
+    padding: 0.75rem 0.9rem;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+
+  .mining-split-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.5rem;
+  }
+
+  .swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    margin-right: 0.35rem;
+    vertical-align: -1px;
+  }
+
+  .pool-swatch {
+    background: var(--purple);
+  }
+
+  .solo-swatch {
+    background: var(--green);
+  }
+
+  .split-track {
+    display: flex;
+    height: 12px;
+    border-radius: 3px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .split-seg {
+    height: 100%;
+    transition: width 240ms ease;
+  }
+
+  .pool-seg {
+    background: linear-gradient(90deg, var(--purple), #a78bfa);
+  }
+
+  .solo-seg {
+    background: linear-gradient(90deg, #1b9e56, var(--green));
+  }
+
+  .mining-split-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-top: 0.45rem;
+  }
+
+  .mining-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  .mining-subbox {
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .dist-fill.pool-fill {
+    background: linear-gradient(90deg, var(--purple), #a78bfa);
+  }
+
+  .dist-fill.solo-fill {
+    background: linear-gradient(90deg, #1b9e56, var(--green));
+  }
+
+  .payout-tx-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+  }
+
+  .payout-detail-row td {
+    padding: 0;
+    background: rgba(0, 0, 0, 0.22);
+  }
+
+  .payout-breakdown {
+    padding: 0.75rem 0.95rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .payout-breakdown-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .payout-recip-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem 0.9rem;
+  }
+
+  .recip-row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto 58px;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.55rem;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    font-size: 0.74rem;
+  }
+
+  .recip-row.is-change {
+    border-color: rgba(245, 197, 66, 0.35);
+    background: rgba(245, 197, 66, 0.05);
+  }
+
+  .recip-addr {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .recip-share {
+    text-align: right;
+  }
+
   @media (max-width: 1020px) {
     .charts-grid,
-    .geo-split {
+    .geo-split,
+    .payout-recip-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rich-kpi-grid,
+    .mining-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .rich-tiers {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 560px) {
+    .rich-kpi-grid,
+    .mining-kpi-grid,
+    .rich-tiers {
       grid-template-columns: minmax(0, 1fr);
     }
   }

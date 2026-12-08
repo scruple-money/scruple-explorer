@@ -1,10 +1,19 @@
 import {
   buildChainSeries,
+  buildMiningAnalytics,
   buildNodeHistorySeries,
+  buildRichList,
   normalizeRange,
   summarizeNodes
 } from '$lib/analytics.js';
-import { feeStats, networkStats, percentile } from '$lib/format.js';
+import {
+  asBigInt,
+  BLOCK_REWARD_GRAINS,
+  feeStats,
+  networkStats,
+  parseAddress,
+  percentile
+} from '$lib/format.js';
 import { getAnalyticsConfig, publicConfig } from './config.js';
 import { getHeadersRange, getInfo, getMempool, toExplorerError } from './explorer.js';
 import { geolocateIps } from './geo.js';
@@ -13,6 +22,10 @@ import { isUnknownMethod, rpc } from './rpc.js';
 import { readStoreJson, writeStoreJson } from './store.js';
 
 const REORG_WINDOW = 12;
+const RICH_LIST_UNDO_WINDOW = 24;
+const RICH_LIST_CHUNK = 16;
+const RICH_LIST_MAX_BLOCKS_PER_SYNC = 480;
+const RICH_LIST_BUDGET_MS = 2_000;
 const HEADERS_CHUNK = 2_000;
 const VERBOSE_BATCH_PER_SYNC = 120;
 const MAX_SNAPSHOTS = 10_000;
@@ -46,16 +59,40 @@ async function getChainState(info) {
     lastCrawlMs: 0,
     lastSyncMs: 0,
     lastSyncedTip: -1,
+    lastSyncedHash: null,
     syncInFlight: null,
+    richListInFlight: null,
+    richListTimer: null,
     crawlInFlight: null,
-    blocksDirty: false
+    blocksDirty: false,
+    richList: {
+      syncedHeight: 0,
+      syncedHash: null,
+      pruned: false,
+      prunedBelowHeight: 0,
+      verboseUnsupported: false,
+      /** @type {Map<string, { v: number, h: string, a: string, bh: number, cb: number }>} */
+      utxos: new Map(),
+      /** @type {Map<number, { h: number, ts: number, addr: string, a: string, fee: string, outCount: number }>} */
+      coinbases: new Map(),
+      /** @type {any[]} */
+      spends: [],
+      /** @type {Map<string, string>} */
+      poolPayoutOutpoints: new Map(),
+      /** @type {Array<{ height: number, hash: string|null, added: string[], spent: Array<[string, any]>, spendsAdded: number, payoutOpsAdded: string[], payoutOpsRemoved: Array<[string, string]> }>} */
+      undo: [],
+      dirty: false
+    },
+    richListCache: null,
+    miningCache: new Map()
   };
   chainStates.set(key, state);
 
-  const [savedBlocks, savedSnapshots, savedCrawl] = await Promise.all([
+  const [savedBlocks, savedSnapshots, savedCrawl, savedUtxos] = await Promise.all([
     readStoreJson(`${key}-blocks`, null),
     readStoreJson(`${key}-snapshots`, null),
-    readStoreJson(`${key}-nodes`, null)
+    readStoreJson(`${key}-nodes`, null),
+    readStoreJson(`${key}-utxos`, null)
   ]);
 
   if (Array.isArray(savedBlocks)) {
@@ -70,6 +107,49 @@ async function getChainState(info) {
   }
   if (savedCrawl && typeof savedCrawl === 'object' && Array.isArray(savedCrawl.nodes)) {
     state.lastCrawl = savedCrawl;
+  }
+  if (
+    savedUtxos &&
+    typeof savedUtxos === 'object' &&
+    savedUtxos.version === 2 &&
+    Array.isArray(savedUtxos.utxos) &&
+    savedUtxos.mining &&
+    Array.isArray(savedUtxos.mining.coinbases) &&
+    Array.isArray(savedUtxos.mining.spends)
+  ) {
+    state.richList.syncedHeight = Math.max(0, Number(savedUtxos.syncedHeight) || 0);
+    state.richList.syncedHash =
+      typeof savedUtxos.syncedHash === 'string' ? savedUtxos.syncedHash : null;
+    for (const row of savedUtxos.utxos) {
+      if (Array.isArray(row) && row.length >= 5) {
+        const [opKey, v, h, a, bh, cb] = row;
+        if (typeof opKey === 'string' && typeof h === 'string' && typeof a === 'string') {
+          state.richList.utxos.set(opKey, {
+            v: Number(v),
+            h,
+            a,
+            bh: Number(bh) || 0,
+            cb: Number(cb) ? 1 : 0
+          });
+        }
+      }
+    }
+    for (const cb of savedUtxos.mining.coinbases) {
+      if (cb && Number.isFinite(Number(cb.h))) {
+        state.richList.coinbases.set(Number(cb.h), cb);
+      }
+    }
+    state.richList.spends = savedUtxos.mining.spends;
+    if (Array.isArray(savedUtxos.mining.poolPayoutOutpoints)) {
+      for (const pair of savedUtxos.mining.poolPayoutOutpoints) {
+        if (Array.isArray(pair) && pair.length >= 2) {
+          state.richList.poolPayoutOutpoints.set(String(pair[0]), String(pair[1]));
+        }
+      }
+    }
+    if (Array.isArray(savedUtxos.undo)) {
+      state.richList.undo = savedUtxos.undo.slice(-RICH_LIST_UNDO_WINDOW);
+    }
   }
 
   state.loaded = true;
@@ -88,6 +168,494 @@ async function persistSnapshots(state) {
     state.snapshots = state.snapshots.slice(-MAX_SNAPSHOTS);
   }
   await writeStoreJson(`${state.key}-snapshots`, state.snapshots);
+}
+
+async function persistRichList(state) {
+  const rl = state.richList;
+  if (!rl.dirty) return;
+  rl.dirty = false;
+  await writeStoreJson(`${state.key}-utxos`, {
+    version: 2,
+    syncedHeight: rl.syncedHeight,
+    syncedHash: rl.syncedHash,
+    utxos: Array.from(rl.utxos.entries(), ([opKey, u]) => [opKey, u.v, u.h, u.a, u.bh, u.cb ? 1 : 0]),
+    mining: {
+      coinbases: Array.from(rl.coinbases.values()).sort((a, b) => a.h - b.h),
+      spends: rl.spends,
+      poolPayoutOutpoints: Array.from(rl.poolPayoutOutpoints.entries())
+    },
+    undo: rl.undo.slice(-RICH_LIST_UNDO_WINDOW)
+  });
+}
+
+function invalidateLedgerCaches(state) {
+  state.richListCache = null;
+  state.miningCache.clear();
+}
+
+function resetRichList(state) {
+  const rl = state.richList;
+  rl.utxos.clear();
+  rl.coinbases.clear();
+  rl.spends = [];
+  rl.poolPayoutOutpoints.clear();
+  rl.undo = [];
+  rl.syncedHeight = 0;
+  rl.syncedHash = null;
+  rl.dirty = true;
+  invalidateLedgerCaches(state);
+}
+
+function applyBlockToRichList(state, height, block) {
+  const rl = state.richList;
+  const txs = Array.isArray(block?.txs) ? block.txs : [];
+  const blockTs = Number(block?.timestamp ?? state.blocks.get(height)?.timestamp ?? 0);
+  /** @type {Set<string>} */
+  const addedInBlock = new Set();
+  /** @type {Array<[string, { v: number, h: string, a: string, bh: number, cb: number }]>} */
+  const spentPrior = [];
+  let spendsAdded = 0;
+  /** @type {string[]} */
+  const payoutOpsAdded = [];
+  /** @type {Array<[string, string]>} */
+  const payoutOpsRemoved = [];
+
+  for (let txIndex = 0; txIndex < txs.length; txIndex += 1) {
+    const tx = txs[txIndex];
+    if (!tx) continue;
+    const isCoinbase = Boolean(tx.is_coinbase) || txIndex === 0;
+
+    /** @type {Set<string>} */
+    const inputAddrSet = new Set();
+    /** @type {number[]} */
+    const cbHeights = [];
+    let cbInputCount = 0;
+    let nonCbInputCount = 0;
+    /** @type {Set<string>} */
+    const changeFromTxids = new Set();
+    /** @type {string[]} */
+    const changeOutpoints = [];
+
+    if (!isCoinbase && Array.isArray(tx.inputs)) {
+      for (const inp of tx.inputs) {
+        if (
+          inp &&
+          inp.height !== null &&
+          inp.height !== undefined &&
+          inp.tx_index !== null &&
+          inp.tx_index !== undefined &&
+          inp.out_index !== null &&
+          inp.out_index !== undefined
+        ) {
+          const opKey = `${inp.height}:${inp.tx_index}:${inp.out_index}`;
+          const prev = rl.utxos.get(opKey);
+
+          let inAddrKey = null;
+          if (prev) {
+            inAddrKey = `${prev.v}:${prev.h}`;
+          } else {
+            let iv = Number(inp.addr_version);
+            let ih = typeof inp.addr_hash === 'string' ? inp.addr_hash.toLowerCase() : '';
+            if ((!ih || (iv !== 1 && iv !== 2)) && typeof inp.address === 'string') {
+              const parsed = parseAddress(inp.address);
+              if (parsed) {
+                iv = parsed.version;
+                ih = parsed.hash;
+              }
+            }
+            if ((iv === 1 || iv === 2) && ih) inAddrKey = `${iv}:${ih}`;
+          }
+          if (inAddrKey) inputAddrSet.add(inAddrKey);
+
+          const isCbInput = Number(inp.tx_index) === 0 || Boolean(prev?.cb);
+          if (isCbInput) {
+            cbInputCount += 1;
+            cbHeights.push(Number(inp.height));
+          } else {
+            nonCbInputCount += 1;
+          }
+
+          const fromPayoutTxid = rl.poolPayoutOutpoints.get(opKey);
+          if (fromPayoutTxid) {
+            changeFromTxids.add(fromPayoutTxid);
+            changeOutpoints.push(opKey);
+            payoutOpsRemoved.push([opKey, fromPayoutTxid]);
+            rl.poolPayoutOutpoints.delete(opKey);
+          }
+
+          if (addedInBlock.has(opKey)) {
+            addedInBlock.delete(opKey);
+            rl.utxos.delete(opKey);
+          } else if (prev) {
+            spentPrior.push([opKey, prev]);
+            rl.utxos.delete(opKey);
+          }
+        }
+      }
+    }
+
+    /** @type {Array<{ idx: number, v: number, h: string, a: string, self: boolean }>} */
+    const parsedOutputs = [];
+    let totalOutGrains = 0n;
+    const distinctExtAddrs = new Set();
+    const distinctCbAddrs = new Set();
+
+    if (Array.isArray(tx.outputs)) {
+      for (let i = 0; i < tx.outputs.length; i += 1) {
+        const out = tx.outputs[i];
+        if (!out) continue;
+        const outIndex = out.index !== undefined && out.index !== null ? Number(out.index) : i;
+        let version = Number(out.addr_version);
+        let hash = typeof out.addr_hash === 'string' ? out.addr_hash.toLowerCase() : '';
+        if ((!hash || (version !== 1 && version !== 2)) && typeof out.address === 'string') {
+          const parsed = parseAddress(out.address);
+          if (parsed) {
+            version = parsed.version;
+            hash = parsed.hash;
+          }
+        }
+        const amount = asBigInt(out.amount);
+        if ((version === 1 || version === 2) && hash && amount !== null && amount > 0n) {
+          const opKey = `${height}:${txIndex}:${outIndex}`;
+          const addrKey = `${version}:${hash}`;
+          rl.utxos.set(opKey, {
+            v: version,
+            h: hash,
+            a: amount.toString(),
+            bh: height,
+            cb: isCoinbase ? 1 : 0
+          });
+          addedInBlock.add(opKey);
+          totalOutGrains += amount;
+          const isSelf = inputAddrSet.has(addrKey);
+          if (isCoinbase) distinctCbAddrs.add(addrKey);
+          else if (!isSelf) distinctExtAddrs.add(addrKey);
+          parsedOutputs.push({
+            idx: outIndex,
+            v: version,
+            h: hash,
+            a: amount.toString(),
+            self: isSelf
+          });
+        }
+      }
+    }
+
+    if (isCoinbase) {
+      const primaryOut = parsedOutputs[0];
+      if (primaryOut) {
+        const feeGrains = totalOutGrains > BLOCK_REWARD_GRAINS ? totalOutGrains - BLOCK_REWARD_GRAINS : 0n;
+        rl.coinbases.set(height, {
+          h: height,
+          ts: blockTs,
+          addr: `${primaryOut.v}:${primaryOut.h}`,
+          a: totalOutGrains.toString(),
+          fee: feeGrains.toString(),
+          outCount: distinctCbAddrs.size
+        });
+      }
+    } else if (cbInputCount > 0) {
+      const isPoolPayout = distinctExtAddrs.size >= 3;
+      const feeGrains = asBigInt(tx.fee) ?? 0n;
+      const spendRecord = {
+        bh: height,
+        txIndex,
+        ts: blockTs,
+        txid: String(tx.txid ?? ''),
+        cbHeights,
+        cbCount: cbInputCount,
+        nonCbCount: nonCbInputCount,
+        inAddrs: Array.from(inputAddrSet),
+        outCount: parsedOutputs.length,
+        extOutCount: distinctExtAddrs.size,
+        totalOut: totalOutGrains.toString(),
+        fee: feeGrains.toString(),
+        bytes: Math.max(0, Number(tx.bytes) || 0),
+        isPoolPayout
+      };
+      if (isPoolPayout) {
+        spendRecord.outputs = parsedOutputs;
+        if (changeFromTxids.size > 0) {
+          spendRecord.changeFromTxids = Array.from(changeFromTxids);
+          spendRecord.changeOutpoints = changeOutpoints;
+        }
+        // Track outputs of this pool payout so if any output is later co-spent with a coinbase
+        // (pool change carry-over), we link the payouts cleanly.
+        for (const out of parsedOutputs) {
+          const opKey = `${height}:${txIndex}:${out.idx}`;
+          rl.poolPayoutOutpoints.set(opKey, spendRecord.txid);
+          payoutOpsAdded.push(opKey);
+        }
+      }
+      rl.spends.push(spendRecord);
+      spendsAdded += 1;
+    }
+  }
+
+  const blockHash =
+    typeof block?.hash === 'string' && block.hash
+      ? block.hash
+      : (state.blocks.get(height)?.hash ?? null);
+
+  rl.undo.push({
+    height,
+    hash: blockHash,
+    added: Array.from(addedInBlock),
+    spent: spentPrior,
+    spendsAdded,
+    payoutOpsAdded,
+    payoutOpsRemoved
+  });
+  if (rl.undo.length > RICH_LIST_UNDO_WINDOW) {
+    rl.undo.splice(0, rl.undo.length - RICH_LIST_UNDO_WINDOW);
+  }
+  rl.syncedHeight = height;
+  rl.syncedHash = blockHash;
+  rl.dirty = true;
+  invalidateLedgerCaches(state);
+}
+
+function unwindRichListForReorg(state, tip) {
+  const rl = state.richList;
+  if (rl.syncedHeight <= 0) return;
+
+  const needsUnwind = () => {
+    if (rl.syncedHeight <= 0) return false;
+    if (rl.syncedHeight > tip) return true;
+    const expectedHash = state.blocks.get(rl.syncedHeight)?.hash ?? null;
+    return Boolean(expectedHash && rl.syncedHash && expectedHash !== rl.syncedHash);
+  };
+
+  while (needsUnwind()) {
+    const lastUndo = rl.undo[rl.undo.length - 1];
+    if (!lastUndo || lastUndo.height !== rl.syncedHeight) {
+      // Deeper reorg than undo history: rebuild cleanly from block 1.
+      resetRichList(state);
+      return;
+    }
+    rl.undo.pop();
+    for (const opKey of lastUndo.added) {
+      rl.utxos.delete(opKey);
+    }
+    for (const [opKey, prev] of lastUndo.spent) {
+      rl.utxos.set(opKey, prev);
+    }
+    rl.coinbases.delete(lastUndo.height);
+    if (lastUndo.spendsAdded > 0) {
+      rl.spends.splice(Math.max(0, rl.spends.length - lastUndo.spendsAdded), lastUndo.spendsAdded);
+    }
+    for (const opKey of lastUndo.payoutOpsAdded ?? []) {
+      rl.poolPayoutOutpoints.delete(opKey);
+    }
+    for (const [opKey, txid] of lastUndo.payoutOpsRemoved ?? []) {
+      rl.poolPayoutOutpoints.set(opKey, txid);
+    }
+    rl.syncedHeight -= 1;
+    const prevUndo = rl.undo[rl.undo.length - 1];
+    rl.syncedHash =
+      rl.syncedHeight === 0
+        ? null
+        : (prevUndo?.hash ?? state.blocks.get(rl.syncedHeight)?.hash ?? null);
+    rl.dirty = true;
+    invalidateLedgerCaches(state);
+  }
+}
+
+function scheduleRichListCatchup(state) {
+  if (state.richListTimer) return;
+  state.richListTimer = setTimeout(async () => {
+    state.richListTimer = null;
+    try {
+      const info = await getInfo();
+      await syncChainIndex(state, info);
+      await syncRichList(state, info);
+    } catch {
+      // Ignore transient errors; next request or background tick will retry.
+    }
+  }, 150);
+  if (typeof state.richListTimer.unref === 'function') {
+    state.richListTimer.unref();
+  }
+}
+
+/**
+ * Incrementally replay confirmed post-genesis blocks (`1..tip`) via `get_block(verbose: true)`
+ * to maintain an exact explorer-side UTXO index for the Rich List.
+ */
+async function syncRichList(state, info) {
+  const tip = Math.max(0, Number(info?.height ?? 0));
+  const prunedBelow = Math.max(0, Number(info?.pruned_below_height ?? 0));
+  const rl = state.richList;
+
+  if (state.richListInFlight) return state.richListInFlight;
+
+  state.richListInFlight = (async () => {
+    try {
+      unwindRichListForReorg(state, tip);
+
+      if (rl.syncedHeight >= tip) {
+        rl.pruned = false;
+        rl.prunedBelowHeight = prunedBelow;
+        return;
+      }
+
+      if (prunedBelow > 1 && rl.syncedHeight + 1 < prunedBelow) {
+        rl.pruned = true;
+        rl.prunedBelowHeight = prunedBelow;
+        invalidateLedgerCaches(state);
+        return;
+      }
+
+      rl.pruned = false;
+      rl.prunedBelowHeight = prunedBelow;
+      rl.verboseUnsupported = false;
+
+      const startedAt = Date.now();
+      let processed = 0;
+
+      while (
+        rl.syncedHeight < tip &&
+        processed < RICH_LIST_MAX_BLOCKS_PER_SYNC &&
+        Date.now() - startedAt < RICH_LIST_BUDGET_MS
+      ) {
+        const start = rl.syncedHeight + 1;
+        const remaining = Math.min(
+          RICH_LIST_CHUNK,
+          tip - start + 1,
+          RICH_LIST_MAX_BLOCKS_PER_SYNC - processed
+        );
+        const heights = Array.from({ length: remaining }, (_, i) => start + i);
+
+        const results = await mapLimit(heights, 8, async (height) => {
+          try {
+            const block = await rpc('get_block', { height, verbose: true });
+            return { height, block, error: null };
+          } catch (error) {
+            return { height, block: null, error };
+          }
+        });
+
+        let stopped = false;
+        for (const item of results) {
+          if (item.error) {
+            if (/pruned/i.test(item.error?.message ?? '')) {
+              rl.pruned = true;
+              rl.prunedBelowHeight = Math.max(rl.prunedBelowHeight, item.height + 1);
+              invalidateLedgerCaches(state);
+            }
+            stopped = true;
+            break;
+          }
+          if (!item.block || !Array.isArray(item.block.txs)) {
+            rl.verboseUnsupported = true;
+            invalidateLedgerCaches(state);
+            stopped = true;
+            break;
+          }
+
+          // Opportunistically enrich the chain analytics block record if not yet decoded.
+          const existingBlock = state.blocks.get(item.height);
+          if (existingBlock && !existingBlock.decoded) {
+            const updated = enrichBlockFromVerbose(existingBlock, item.block);
+            if (updated !== existingBlock) {
+              state.blocks.set(item.height, updated);
+              state.blocksDirty = true;
+            }
+          }
+
+          applyBlockToRichList(state, item.height, item.block);
+          processed += 1;
+        }
+
+        if (stopped) break;
+      }
+
+      await Promise.all([persistRichList(state), persistBlocks(state)]);
+
+      if (rl.syncedHeight < tip && !rl.pruned && !rl.verboseUnsupported) {
+        scheduleRichListCatchup(state);
+      }
+    } finally {
+      state.richListInFlight = null;
+    }
+  })();
+
+  return state.richListInFlight;
+}
+
+function getCachedRichList(state, info) {
+  const rl = state.richList;
+  const tip = Math.max(0, Number(info?.height ?? 0));
+  const network = String(info?.network ?? '').toLowerCase() || null;
+  const cache = state.richListCache;
+  if (
+    cache &&
+    cache.syncedHeight === rl.syncedHeight &&
+    cache.syncedHash === rl.syncedHash &&
+    cache.tipHeight === tip &&
+    cache.network === network &&
+    cache.pruned === rl.pruned &&
+    cache.verboseUnsupported === rl.verboseUnsupported
+  ) {
+    return cache.result;
+  }
+  const result = buildRichList(rl.utxos.values(), {
+    network,
+    tipHeight: tip,
+    syncedHeight: rl.syncedHeight,
+    pruned: rl.pruned,
+    prunedBelowHeight: rl.prunedBelowHeight,
+    verboseUnsupported: rl.verboseUnsupported,
+    limit: 100
+  });
+  state.richListCache = {
+    syncedHeight: rl.syncedHeight,
+    syncedHash: rl.syncedHash,
+    tipHeight: tip,
+    network,
+    pruned: rl.pruned,
+    verboseUnsupported: rl.verboseUnsupported,
+    result
+  };
+  return result;
+}
+
+function getCachedMiningAnalytics(state, info, range, latestHashrate) {
+  const rl = state.richList;
+  const tip = Math.max(0, Number(info?.height ?? 0));
+  const network = String(info?.network ?? '').toLowerCase() || null;
+  const maturity = Math.max(1, Number(info?.coinbase_maturity) || 24);
+  const roundedRate =
+    latestHashrate !== null && Number.isFinite(Number(latestHashrate))
+      ? Math.round(Number(latestHashrate))
+      : null;
+  const cacheKey = `${range}:${rl.syncedHeight}:${rl.syncedHash}:${tip}:${network}:${rl.pruned}:${rl.verboseUnsupported}:${roundedRate}`;
+  const hit = state.miningCache.get(cacheKey);
+  if (hit) return hit;
+
+  const result = buildMiningAnalytics(
+    {
+      coinbases: Array.from(rl.coinbases.values()),
+      spends: rl.spends,
+      utxos: rl.utxos.values()
+    },
+    {
+      network,
+      range,
+      tipHeight: tip,
+      syncedHeight: rl.syncedHeight,
+      coinbaseMaturity: maturity,
+      latestHashrate,
+      pruned: rl.pruned,
+      prunedBelowHeight: rl.prunedBelowHeight,
+      verboseUnsupported: rl.verboseUnsupported,
+      entityLimit: 40,
+      payoutLimit: 30
+    }
+  );
+  if (state.miningCache.size > 12) state.miningCache.clear();
+  state.miningCache.set(cacheKey, result);
+  return result;
 }
 
 function summarizeHeader(header) {
@@ -173,9 +741,11 @@ async function mapLimit(items, limit, fn) {
  */
 async function syncChainIndex(state, info) {
   const tip = Math.max(0, Number(info?.height ?? 0));
+  const tipHash = typeof info?.tip_hash === 'string' && info.tip_hash ? info.tip_hash : null;
   const now = Date.now();
   if (
     state.lastSyncedTip === tip &&
+    (!tipHash || state.lastSyncedHash === tipHash) &&
     now - state.lastSyncMs < 10_000 &&
     !hasPendingVerbose(state, tip)
   ) {
@@ -286,6 +856,7 @@ async function syncChainIndex(state, info) {
       }
 
       state.lastSyncedTip = tip;
+      state.lastSyncedHash = tipHash ?? state.blocks.get(tip)?.hash ?? null;
       state.lastSyncMs = Date.now();
       await persistBlocks(state);
     } finally {
@@ -429,6 +1000,7 @@ function ensureBackgroundSampler() {
       const info = await getInfo();
       const state = await getChainState(info);
       await syncChainIndex(state, info);
+      await syncRichList(state, info);
       await refreshNodes(state, info, { force: false });
     } catch {
       // Node might be restarting; next tick will retry cleanly.
@@ -456,7 +1028,7 @@ export async function getAnalytics({ range = 'all', refresh = false } = {}) {
 
   const [mempool] = await Promise.all([
     getMempool().catch(() => ({ count: 0, bytes: 0, txs: [] })),
-    syncChainIndex(state, info),
+    syncChainIndex(state, info).then(() => syncRichList(state, info)),
     refreshNodes(state, info, { force: Boolean(refresh) })
   ]);
 
@@ -464,6 +1036,8 @@ export async function getAnalytics({ range = 'all', refresh = false } = {}) {
   const chain = buildChainSeries(allBlocks, safeRange);
   const nodeHistory = buildNodeHistorySeries(state.snapshots, safeRange);
   const mpFees = feeStats(mempool?.txs ?? []);
+  const richList = getCachedRichList(state, info);
+  const mining = getCachedMiningAnalytics(state, info, safeRange, chain?.summary?.latestHashrate ?? null);
 
   return {
     generatedAt: Math.floor(Date.now() / 1000),
@@ -477,6 +1051,8 @@ export async function getAnalytics({ range = 'all', refresh = false } = {}) {
     },
     nodes: state.lastCrawl,
     nodeHistory,
+    richList,
+    mining,
     health: {
       utxoCount: Number(info?.utxo_count ?? 0),
       clockSkewWarnings: Number(info?.clock_skew_warnings ?? 0),

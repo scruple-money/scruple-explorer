@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { formatAddressBech32m, parseAddress } from '../src/lib/format.js';
 
 const mode = process.argv.includes('--search') ? 'search' : 'pages';
 const root = process.cwd();
@@ -301,6 +302,8 @@ async function runPages(origin) {
   );
   assert(analyticsApi.body.chain && Array.isArray(analyticsApi.body.chain.points), 'analytics API missing chain points');
   assert(analyticsApi.body.nodes && analyticsApi.body.nodes.summary, 'analytics API missing node summary');
+  assert(analyticsApi.body.richList && Array.isArray(analyticsApi.body.richList.entries), 'analytics API missing rich list');
+  assert(analyticsApi.body.mining && analyticsApi.body.mining.summary, 'analytics API missing mining analytics');
   console.log(
     `ok - analytics API: ${analyticsApi.body.chain.summary.blockCount} blocks, ${analyticsApi.body.nodes.summary.reachableCount}/${analyticsApi.body.nodes.summary.totalKnown} nodes`
   );
@@ -309,7 +312,7 @@ async function runPages(origin) {
   assert(analyticsPage.status === 200, `GET /analytics returned ${analyticsPage.status}`);
   assertIncludes(
     analyticsPage.text,
-    ['Network Activity', 'Transactions / Second', 'Hashrate Over Time', 'Mining Fee Rate', 'Geography of Nodes'],
+    ['Network Activity', 'Transactions / Second', 'Hashrate Over Time', 'Mining Fee Rate', 'Mining &amp; Pools', 'Rich List', 'Geography of Nodes'],
     'analytics page'
   );
   assertNoCookie(analyticsPage.text, 'analytics page');
@@ -378,6 +381,28 @@ async function runSearch(origin) {
     `address search redirected to ${addressSearch.location}, expected /address/${address}`
   );
   console.log('ok - search address -> /address/…');
+
+  const parsedAddress = parseAddress(address);
+  const bech32mAddress =
+    parsedAddress && info.body.network
+      ? formatAddressBech32m(info.body.network, parsedAddress.version, parsedAddress.hash)
+      : null;
+  if (bech32mAddress) {
+    const bech32mSearch = await get(origin, `/search?q=${encodeURIComponent(bech32mAddress)}`, {
+      redirect: 'manual'
+    });
+    assert(bech32mSearch.status === 303, `bech32m search returned ${bech32mSearch.status}`);
+    assert(
+      decodeURIComponent(bech32mSearch.location ?? '') === `/address/${bech32mAddress}`,
+      `bech32m search redirected to ${bech32mSearch.location}, expected /address/${bech32mAddress}`
+    );
+    const bech32mApi = await getJson(origin, `/api/address/${encodeURIComponent(bech32mAddress)}`);
+    assert(
+      bech32mApi.status === 200 && bech32mApi.body.address === bech32mAddress,
+      `GET /api/address/${bech32mAddress} failed: ${bech32mApi.status}`
+    );
+    console.log('ok - search & API bech32m address -> /address/…');
+  }
 
   const apiSearch = await getJson(origin, `/api/search?q=${height}`);
   assert(apiSearch.status === 200, `GET /api/search returned ${apiSearch.status}`);

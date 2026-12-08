@@ -171,7 +171,7 @@ PORT=3000 node build/index.js</pre>
           <tr><td>/api/blocks?before=&amp;after=&amp;count=</td><td>Paginated header window.</td></tr>
           <tr><td>/api/block/&lt;height-or-hash&gt;</td><td>Decoded block and transactions.</td></tr>
           <tr><td>/api/tx/&lt;txid&gt;</td><td>Decoded transaction or mempool summary.</td></tr>
-          <tr><td>/api/address/&lt;xsl1-or-xsl2&gt;</td><td>Balance, UTXOs, and address history.</td></tr>
+          <tr><td>/api/address/&lt;address&gt;</td><td>Balance, UTXOs, and address history (Bech32m or legacy xsl1:/xsl2:).</td></tr>
           <tr><td>/api/mempool</td><td>Pending transaction summaries.</td></tr>
           <tr><td>/api/analytics?range=24h|7d|30d|all</td><td>Chain TPS, hashrate, difficulty, fees, block utilization, and node telemetry.</td></tr>
           <tr><td>/api/analytics/nodes</td><td>Discovered P2P nodes, reachability, geographic distribution, and node count history.</td></tr>

@@ -51,7 +51,7 @@
           </div>
           <div class="tip">
             <p class="mono tiny accent">Address</p>
-            <p class="small muted">Use the full <span class="mono">xsl1:</span> or <span class="mono">xsl2:</span> address with its 64-hex hash.</p>
+            <p class="small muted">Enter a Bech32m address (<span class="mono">xsl1…</span>, <span class="mono">txsl1…</span>, <span class="mono">dxsl1…</span>) or legacy <span class="mono">xsl1:</span> / <span class="mono">xsl2:</span> hex address.</p>
           </div>
           <div class="tip">
             <p class="mono tiny accent">Mempool</p>

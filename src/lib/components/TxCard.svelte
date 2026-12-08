@@ -3,6 +3,7 @@
   import Amount from './Amount.svelte';
   import HashLink from './HashLink.svelte';
   import {
+    addressesEqual,
     asBigInt,
     feeTextColor,
     formatBytes,
@@ -59,11 +60,9 @@
   });
 
   let netBigInt = $derived(asBigInt(netAmount));
-  let highlightLower = $derived(highlightAddress ? String(highlightAddress).toLowerCase() : null);
 
   function isHighlighted(addr) {
-    if (!highlightLower || !addr) return false;
-    return String(addr).toLowerCase() === highlightLower;
+    return addressesEqual(addr, highlightAddress);
   }
 </script>
 

@@ -4,12 +4,16 @@ import {
   circulatingSupplyGrains,
   emittedSupplyGrains,
   feeStats,
+  formatAddressBech32m,
+  formatAddressLegacy,
   hexFromBytes,
   isHex64,
   MAX_BLOCK_BYTES,
   mempoolStats,
+  networkAddressHrp,
   networkStats,
-  parseAddress,
+  normalizeNetwork,
+  parseAddressDetailed,
   workFromBits,
   workFromHex,
   workToHex
@@ -648,18 +652,39 @@ export async function getTxDetail(txid) {
   };
 }
 
-/** Fetch address balance, UTXOs, and transaction history for an xsl1:/xsl2: address. */
+/** Fetch address balance, UTXOs, and transaction history for a Bech32m or legacy address. */
 export async function getAddressDetail(address) {
-  const parsed = parseAddress(address);
-  if (!parsed) {
+  const parsed = parseAddressDetailed(address);
+  if (!parsed.ok) {
+    throw new ExplorerError(parsed.error, 'badrequest', 400);
+  }
+
+  let activeNetwork = null;
+  try {
+    const info = await getInfo();
+    activeNetwork = normalizeNetwork(info?.network);
+  } catch (error) {
+    // Let the RPC calls below surface connectivity/config errors if needed,
+    // except when we need activeNetwork to guard a cross-network Bech32m lookup.
+    if (parsed.network) throw toExplorerError(error);
+  }
+
+  if (parsed.network && activeNetwork && parsed.network !== activeNetwork) {
+    const expectedHrp = networkAddressHrp(activeNetwork);
     throw new ExplorerError(
-      'Address must be an xsl1: or xsl2: address followed by 64 hex characters.',
+      `Address is for ${parsed.network} (${parsed.hrp}1…), but this explorer is connected to ${activeNetwork} (${expectedHrp}1…).`,
       'badrequest',
       400
     );
   }
 
-  const key = `address:${parsed.hash}`;
+  const effectiveNetwork = activeNetwork ?? parsed.network ?? null;
+  const bech32m =
+    parsed.bech32m ??
+    (effectiveNetwork ? formatAddressBech32m(effectiveNetwork, parsed.version, parsed.hash) : null);
+  const legacy = parsed.legacy ?? formatAddressLegacy(parsed.version, parsed.hash);
+
+  const key = `address:${parsed.address}`;
   return cached(key, 10_000, async () => {
     const [historyResult, utxoResult] = await Promise.allSettled([
       rpc('address_history', { addr_hashes: [parsed.hash], include_mempool: true }),
@@ -721,6 +746,10 @@ export async function getAddressDetail(address) {
 
     return {
       address: parsed.address,
+      format: parsed.format,
+      network: effectiveNetwork,
+      bech32m,
+      legacy,
       prefix: parsed.prefix,
       version: parsed.version,
       hash: parsed.hash,
@@ -765,13 +794,30 @@ export async function search(query) {
     };
   }
 
-  const address = parseAddress(raw);
-  if (address) {
+  const address = parseAddressDetailed(raw);
+  if (address.ok) {
+    if (address.network) {
+      const info = await getInfo();
+      const activeNetwork = normalizeNetwork(info?.network);
+      if (activeNetwork && address.network !== activeNetwork) {
+        const expectedHrp = networkAddressHrp(activeNetwork);
+        return {
+          type: null,
+          message: `Address is for ${address.network} (${address.hrp}1…), but this explorer is connected to ${activeNetwork} (${expectedHrp}1…).`
+        };
+      }
+    }
     return {
       type: 'address',
       href: `/address/${address.address}`,
       label: address.address,
       message: `Address ${address.address}`
+    };
+  }
+  if (address.isAddressLike) {
+    return {
+      type: null,
+      message: address.error
     };
   }
 
@@ -811,7 +857,7 @@ export async function search(query) {
 
   return {
     type: null,
-    message: `No match for “${raw}”. Try a block height, 64-character hash, transaction ID, or xsl1:/xsl2: address.`
+    message: `No match for “${raw}”. Try a block height, 64-character hash, transaction ID, or Bech32m (xsl1…/txsl1…/dxsl1…) or legacy (xsl1:/xsl2:) address.`
   };
 }
 

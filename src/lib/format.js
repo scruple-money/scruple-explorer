@@ -223,11 +223,12 @@ export function shortHash(hash, head = 8, tail = 8) {
   return `${s.slice(0, head)}…${s.slice(-tail)}`;
 }
 
-/** Shorten a Scruple address while keeping its version prefix. */
+/** Shorten a Scruple address while preserving its readable prefix. */
 export function shortAddress(address, head = 10, tail = 8) {
   const s = String(address ?? '');
   const parsed = parseAddress(s);
   if (!parsed) return shortHash(s, head, tail);
+  if (parsed.format === 'bech32m') return shortHash(parsed.address, head, tail);
   return `${parsed.prefix}:${shortHash(parsed.hash, head, tail)}`;
 }
 
@@ -236,19 +237,300 @@ export function isHex64(value) {
   return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value);
 }
 
-/** Parse a Scruple address into its version, prefix, hash, and canonical form. */
-export function parseAddress(address) {
-  if (typeof address !== 'string') return null;
-  const match = address.trim().match(/^(xsl1|xsl2):([0-9a-fA-F]{64})$/);
-  if (!match) return null;
-  const prefix = match[1].toLowerCase();
-  const hash = match[2].toLowerCase();
+const BECH32M_CONST = 0x2bc8_30a3;
+const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const BECH32_GEN = [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3];
+const HRP_TO_NETWORK = {
+  xsl: 'mainnet',
+  txsl: 'testnet',
+  dxsl: 'devnet'
+};
+const NETWORK_TO_HRP = {
+  mainnet: 'xsl',
+  testnet: 'txsl',
+  devnet: 'dxsl'
+};
+
+/** Normalize a Scruple network name (`mainnet`, `testnet`, `devnet`). */
+export function normalizeNetwork(network) {
+  if (typeof network !== 'string') return null;
+  const key = network.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(NETWORK_TO_HRP, key) ? key : null;
+}
+
+/** Return the BIP-350 Bech32m HRP for a Scruple network (`xsl`, `txsl`, `dxsl`). */
+export function networkAddressHrp(network) {
+  const normalized = normalizeNetwork(network);
+  return normalized ? NETWORK_TO_HRP[normalized] : null;
+}
+
+function bech32Polymod(values) {
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = (((chk & 0x01ff_ffff) << 5) ^ v) >>> 0;
+    for (let i = 0; i < 5; i += 1) {
+      if ((top >>> i) & 1) {
+        chk = (chk ^ BECH32_GEN[i]) >>> 0;
+      }
+    }
+  }
+  return chk >>> 0;
+}
+
+function bech32HrpExpand(hrp) {
+  const out = [];
+  for (let i = 0; i < hrp.length; i += 1) {
+    out.push(hrp.charCodeAt(i) >>> 5);
+  }
+  out.push(0);
+  for (let i = 0; i < hrp.length; i += 1) {
+    out.push(hrp.charCodeAt(i) & 31);
+  }
+  return out;
+}
+
+function bech32mCreateChecksum(hrp, data) {
+  const values = [...bech32HrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0];
+  const polymod = (bech32Polymod(values) ^ BECH32M_CONST) >>> 0;
+  const checksum = [];
+  for (let i = 0; i < 6; i += 1) {
+    checksum.push((polymod >>> (5 * (5 - i))) & 31);
+  }
+  return checksum;
+}
+
+function bech32mVerifyChecksum(hrp, data) {
+  return bech32Polymod([...bech32HrpExpand(hrp), ...data]) === BECH32M_CONST;
+}
+
+function convertBits(data, fromBits, toBits, pad) {
+  let acc = 0;
+  let bits = 0;
+  const maxv = (1 << toBits) - 1;
+  const maxAcc = (1 << (fromBits + toBits - 1)) - 1;
+  const out = [];
+  for (const val of data) {
+    if (!Number.isInteger(val) || val < 0 || val >> fromBits !== 0) {
+      return { ok: false, error: 'Invalid base32 value in Bech32m address.' };
+    }
+    acc = ((acc << fromBits) | val) & maxAcc;
+    bits += fromBits;
+    while (bits >= toBits) {
+      bits -= toBits;
+      out.push((acc >>> bits) & maxv);
+    }
+  }
+  if (pad) {
+    if (bits > 0) {
+      out.push((acc << (toBits - bits)) & maxv);
+    }
+  } else if (bits >= fromBits || ((acc << (toBits - bits)) & maxv) !== 0) {
+    return { ok: false, error: 'Non-zero padding in Bech32m address.' };
+  }
+  return { ok: true, bytes: out };
+}
+
+function bytesFromHex64(hashHex) {
+  if (!isHex64(hashHex)) return null;
+  const bytes = new Array(32);
+  for (let i = 0; i < 32; i += 1) {
+    bytes[i] = Number.parseInt(hashHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+/** Format a legacy unchecksummed Scruple address (`xsl1:<64-hex>` or `xsl2:<64-hex>`). */
+export function formatAddressLegacy(version, hashHex) {
+  if ((version !== 1 && version !== 2) || !isHex64(hashHex)) return null;
+  return `xsl${version}:${hashHex.toLowerCase()}`;
+}
+
+/** Format a BIP-350 Bech32m Scruple address (`xsl1p…`/`xsl1z…`, `txsl1…`, `dxsl1…`). */
+export function formatAddressBech32m(network, version, hashHex) {
+  const hrp = networkAddressHrp(network);
+  if (!hrp || (version !== 1 && version !== 2)) return null;
+  const bytes = bytesFromHex64(hashHex);
+  if (!bytes) return null;
+  const converted = convertBits(bytes, 8, 5, true);
+  if (!converted.ok) return null;
+  const data = [version & 31, ...converted.bytes];
+  const checksum = bech32mCreateChecksum(hrp, data);
+  let out = `${hrp}1`;
+  for (const d of data) out += BECH32_CHARSET[d];
+  for (const d of checksum) out += BECH32_CHARSET[d];
+  return out;
+}
+
+/**
+ * Parse a Scruple address (BIP-350 Bech32m `xsl1…`/`txsl1…`/`dxsl1…` or legacy
+ * `xsl1:<64-hex>`/`xsl2:<64-hex>`) and return detailed diagnostics on failure.
+ */
+export function parseAddressDetailed(address) {
+  if (typeof address !== 'string') {
+    return { ok: false, isAddressLike: false, error: 'Address must be a string.' };
+  }
+  const trimmed = address.trim();
+  if (!trimmed) {
+    return { ok: false, isAddressLike: false, error: 'Address is empty.' };
+  }
+
+  if (trimmed.includes(':')) {
+    const isAddressLike = /^xsl\d*:/i.test(trimmed);
+    const match = trimmed.match(/^(xsl1|xsl2):([0-9a-fA-F]{64})$/);
+    if (!match) {
+      return {
+        ok: false,
+        isAddressLike,
+        error: 'Legacy address must be xsl1: or xsl2: followed by 64 hex characters.'
+      };
+    }
+    const prefix = match[1].toLowerCase();
+    const version = prefix === 'xsl1' ? 1 : 2;
+    const hash = match[2].toLowerCase();
+    const canonical = `${prefix}:${hash}`;
+    return {
+      ok: true,
+      format: 'legacy',
+      network: null,
+      hrp: null,
+      prefix,
+      version,
+      hash,
+      address: canonical,
+      bech32m: null,
+      legacy: canonical
+    };
+  }
+
+  const lower = trimmed.toLowerCase();
+  const sep = lower.lastIndexOf('1');
+  const candidateHrp = sep > 0 ? lower.slice(0, sep) : '';
+  const hasKnownHrp = Object.prototype.hasOwnProperty.call(HRP_TO_NETWORK, candidateHrp);
+
+  if (!hasKnownHrp) {
+    if (/^(xsl|txsl|dxsl)1/i.test(trimmed)) {
+      return {
+        ok: false,
+        isAddressLike: true,
+        error: 'Invalid Bech32m character "1" in address data.'
+      };
+    }
+    return {
+      ok: false,
+      isAddressLike: false,
+      error: 'Address must be a valid Bech32m (xsl1…/txsl1…/dxsl1…) or legacy (xsl1:/xsl2:) address.'
+    };
+  }
+
+  let hasLower = false;
+  let hasUpper = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 33 || code > 126) {
+      return {
+        ok: false,
+        isAddressLike: true,
+        error: 'Bech32m address contains invalid ASCII characters.'
+      };
+    }
+    if (code >= 97 && code <= 122) hasLower = true;
+    else if (code >= 65 && code <= 90) hasUpper = true;
+  }
+  if (hasLower && hasUpper) {
+    return {
+      ok: false,
+      isAddressLike: true,
+      error: 'Bech32m address must not mix uppercase and lowercase characters.'
+    };
+  }
+
+  const dataPart = lower.slice(sep + 1);
+  const network = HRP_TO_NETWORK[candidateHrp];
+  if (dataPart.length < 7) {
+    return {
+      ok: false,
+      isAddressLike: true,
+      error: 'Bech32m address payload is too short.'
+    };
+  }
+
+  const values = new Array(dataPart.length);
+  for (let i = 0; i < dataPart.length; i += 1) {
+    const pos = BECH32_CHARSET.indexOf(dataPart[i]);
+    if (pos === -1) {
+      return {
+        ok: false,
+        isAddressLike: true,
+        error: `Invalid Bech32m character "${dataPart[i]}".`
+      };
+    }
+    values[i] = pos;
+  }
+
+  if (!bech32mVerifyChecksum(candidateHrp, values)) {
+    return {
+      ok: false,
+      isAddressLike: true,
+      error: 'Invalid Bech32m address checksum (possible typo).'
+    };
+  }
+
+  const payload = values.slice(0, -6);
+  const version = payload[0];
+  if (version !== 1 && version !== 2) {
+    return {
+      ok: false,
+      isAddressLike: true,
+      error: `Unsupported address version ${version}.`
+    };
+  }
+
+  const decoded = convertBits(payload.slice(1), 5, 8, false);
+  if (!decoded.ok) {
+    return { ok: false, isAddressLike: true, error: decoded.error };
+  }
+  if (decoded.bytes.length !== 32) {
+    return {
+      ok: false,
+      isAddressLike: true,
+      error: 'Bech32m address hash must be exactly 32 bytes.'
+    };
+  }
+
+  const hash = hexFromBytes(decoded.bytes);
+  const prefix = `xsl${version}`;
   return {
+    ok: true,
+    format: 'bech32m',
+    network,
+    hrp: candidateHrp,
     prefix,
-    version: prefix === 'xsl1' ? 1 : 2,
+    version,
     hash,
-    address: `${prefix}:${hash}`
+    address: lower,
+    bech32m: lower,
+    legacy: `${prefix}:${hash}`
   };
+}
+
+/** Parse a Scruple address (Bech32m or legacy) into its version, prefix, hash, and canonical form. */
+export function parseAddress(address) {
+  const result = parseAddressDetailed(address);
+  if (!result.ok) return null;
+  const { ok: _ok, ...parsed } = result;
+  return parsed;
+}
+
+/** True when two address strings refer to the same Scruple (version, hash) regardless of encoding. */
+export function addressesEqual(a, b) {
+  if (!a || !b) return false;
+  const pa = parseAddress(String(a));
+  const pb = parseAddress(String(b));
+  if (pa && pb) {
+    return pa.version === pb.version && pa.hash === pb.hash;
+  }
+  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 }
 
 /** Parse a compact target (nBits) into exponent and mantissa. */

@@ -12,10 +12,10 @@ The UI is modelled closely on **mempool.space**: a near-black theme with cyan li
 - **Live dashboard** — a mempool.space-style card layout with transaction-fee percentiles, recent blocks, mempool contents, network/difficulty data, and block intervals.
 - **Blocks** — paginated block window with size bars, full block detail, decoded transactions, coinbase, fees, raw block hex.
 - **Transactions** — confirmed and mempool transactions, an inputs→outputs flow diagram, decoded inputs/outputs, fees, fee rate, confirmations, raw tx hex.
-- **Addresses** — balance box, mature/immature balance, UTXOs, and transaction history for `xsl1:` and `xsl2:` addresses.
+- **Addresses** — balance box, mature/immature balance, UTXOs, and transaction history for Bech32m (`xsl1…`/`txsl1…`/`dxsl1…`) and legacy `xsl1:`/`xsl2:` addresses.
 - **Mempool** — pending transactions, fee distribution, and percentile-based fee estimates from the local mempool.
-- **Analytics** — explorer-only network activity and health charts: transactions/sec, hashrate & difficulty, mining fee rates & fee revenue, block size/fullness, block intervals, active node counts over time, and an interactive node geography map (via passive read-only P2P discovery and cached IP geolocation, with zero changes to the node software).
-- **Search** — resolves block heights, block hashes, txids, and `xsl1:`/`xsl2:` addresses.
+- **Analytics** — explorer-only network activity and health charts: transactions/sec, hashrate & difficulty, mining fee rates & fee revenue, block size/fullness, block intervals, mining & pool analytics (solo vs. pool block share, miner treasuries, Nakamoto coefficient, coinbase HODL rate, and deciphered pool payout transactions), address rich list (ranked balances, supply shares, and UTXO counts), active node counts over time, and an interactive node geography map (via passive read-only P2P discovery and cached IP geolocation, with zero changes to the node software).
+- **Search** — resolves block heights, block hashes, txids, and Bech32m or legacy `xsl1:`/`xsl2:` addresses.
 - **JSON API** — server-side endpoints for dashboards, blocks, transactions, addresses, mempool, and search.
 
 ## Requirements
