@@ -42,14 +42,38 @@ function chainKey(info) {
   return `${net}-${gen}`;
 }
 
+/**
+ * Deduplicate concurrent executions of an async task stored at `state[field]`.
+ *
+ * Uses `Promise.resolve().then(...)` so `.finally(...)` cleanup can never run
+ * synchronously before `state[field]` is assigned (which would otherwise leave a
+ * settled Promise permanently stuck in `state[field]` on synchronous early returns).
+ */
+function runSingleFlight(state, field, fn) {
+  if (state[field]) return state[field];
+  const job = Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (state[field] === job) {
+        state[field] = null;
+      }
+    });
+  state[field] = job;
+  return job;
+}
+
 async function getChainState(info) {
   const key = chainKey(info);
   let state = chainStates.get(key);
-  if (state) return state;
+  if (state) {
+    if (state.loadPromise) await state.loadPromise;
+    return state;
+  }
 
   state = {
     key,
     loaded: false,
+    loadPromise: null,
     /** @type {Map<number, any>} */
     blocks: new Map(),
     /** @type {any[]} */
@@ -88,71 +112,78 @@ async function getChainState(info) {
   };
   chainStates.set(key, state);
 
-  const [savedBlocks, savedSnapshots, savedCrawl, savedUtxos] = await Promise.all([
-    readStoreJson(`${key}-blocks`, null),
-    readStoreJson(`${key}-snapshots`, null),
-    readStoreJson(`${key}-nodes`, null),
-    readStoreJson(`${key}-utxos`, null)
-  ]);
+  state.loadPromise = (async () => {
+    try {
+      const [savedBlocks, savedSnapshots, savedCrawl, savedUtxos] = await Promise.all([
+        readStoreJson(`${key}-blocks`, null),
+        readStoreJson(`${key}-snapshots`, null),
+        readStoreJson(`${key}-nodes`, null),
+        readStoreJson(`${key}-utxos`, null)
+      ]);
 
-  if (Array.isArray(savedBlocks)) {
-    for (const b of savedBlocks) {
-      if (b && Number.isFinite(Number(b.height))) {
-        state.blocks.set(Number(b.height), b);
-      }
-    }
-  }
-  if (Array.isArray(savedSnapshots)) {
-    state.snapshots = savedSnapshots.filter((s) => s && Number.isFinite(Number(s.ts)));
-  }
-  if (savedCrawl && typeof savedCrawl === 'object' && Array.isArray(savedCrawl.nodes)) {
-    state.lastCrawl = savedCrawl;
-  }
-  if (
-    savedUtxos &&
-    typeof savedUtxos === 'object' &&
-    savedUtxos.version === 2 &&
-    Array.isArray(savedUtxos.utxos) &&
-    savedUtxos.mining &&
-    Array.isArray(savedUtxos.mining.coinbases) &&
-    Array.isArray(savedUtxos.mining.spends)
-  ) {
-    state.richList.syncedHeight = Math.max(0, Number(savedUtxos.syncedHeight) || 0);
-    state.richList.syncedHash =
-      typeof savedUtxos.syncedHash === 'string' ? savedUtxos.syncedHash : null;
-    for (const row of savedUtxos.utxos) {
-      if (Array.isArray(row) && row.length >= 5) {
-        const [opKey, v, h, a, bh, cb] = row;
-        if (typeof opKey === 'string' && typeof h === 'string' && typeof a === 'string') {
-          state.richList.utxos.set(opKey, {
-            v: Number(v),
-            h,
-            a,
-            bh: Number(bh) || 0,
-            cb: Number(cb) ? 1 : 0
-          });
+      if (Array.isArray(savedBlocks)) {
+        for (const b of savedBlocks) {
+          if (b && Number.isFinite(Number(b.height))) {
+            state.blocks.set(Number(b.height), b);
+          }
         }
       }
-    }
-    for (const cb of savedUtxos.mining.coinbases) {
-      if (cb && Number.isFinite(Number(cb.h))) {
-        state.richList.coinbases.set(Number(cb.h), cb);
+      if (Array.isArray(savedSnapshots)) {
+        state.snapshots = savedSnapshots.filter((s) => s && Number.isFinite(Number(s.ts)));
       }
-    }
-    state.richList.spends = savedUtxos.mining.spends;
-    if (Array.isArray(savedUtxos.mining.poolPayoutOutpoints)) {
-      for (const pair of savedUtxos.mining.poolPayoutOutpoints) {
-        if (Array.isArray(pair) && pair.length >= 2) {
-          state.richList.poolPayoutOutpoints.set(String(pair[0]), String(pair[1]));
+      if (savedCrawl && typeof savedCrawl === 'object' && Array.isArray(savedCrawl.nodes)) {
+        state.lastCrawl = savedCrawl;
+      }
+      if (
+        savedUtxos &&
+        typeof savedUtxos === 'object' &&
+        savedUtxos.version === 2 &&
+        Array.isArray(savedUtxos.utxos) &&
+        savedUtxos.mining &&
+        Array.isArray(savedUtxos.mining.coinbases) &&
+        Array.isArray(savedUtxos.mining.spends)
+      ) {
+        state.richList.syncedHeight = Math.max(0, Number(savedUtxos.syncedHeight) || 0);
+        state.richList.syncedHash =
+          typeof savedUtxos.syncedHash === 'string' ? savedUtxos.syncedHash : null;
+        for (const row of savedUtxos.utxos) {
+          if (Array.isArray(row) && row.length >= 5) {
+            const [opKey, v, h, a, bh, cb] = row;
+            if (typeof opKey === 'string' && typeof h === 'string' && typeof a === 'string') {
+              state.richList.utxos.set(opKey, {
+                v: Number(v),
+                h,
+                a,
+                bh: Number(bh) || 0,
+                cb: Number(cb) ? 1 : 0
+              });
+            }
+          }
+        }
+        for (const cb of savedUtxos.mining.coinbases) {
+          if (cb && Number.isFinite(Number(cb.h))) {
+            state.richList.coinbases.set(Number(cb.h), cb);
+          }
+        }
+        state.richList.spends = savedUtxos.mining.spends;
+        if (Array.isArray(savedUtxos.mining.poolPayoutOutpoints)) {
+          for (const pair of savedUtxos.mining.poolPayoutOutpoints) {
+            if (Array.isArray(pair) && pair.length >= 2) {
+              state.richList.poolPayoutOutpoints.set(String(pair[0]), String(pair[1]));
+            }
+          }
+        }
+        if (Array.isArray(savedUtxos.undo)) {
+          state.richList.undo = savedUtxos.undo.slice(-RICH_LIST_UNDO_WINDOW);
         }
       }
+    } finally {
+      state.loaded = true;
+      state.loadPromise = null;
     }
-    if (Array.isArray(savedUtxos.undo)) {
-      state.richList.undo = savedUtxos.undo.slice(-RICH_LIST_UNDO_WINDOW);
-    }
-  }
+  })();
 
-  state.loaded = true;
+  await state.loadPromise;
   return state;
 }
 
@@ -461,7 +492,7 @@ function unwindRichListForReorg(state, tip) {
   }
 }
 
-function scheduleRichListCatchup(state) {
+function scheduleRichListCatchup(state, delayMs = 150) {
   if (state.richListTimer) return;
   state.richListTimer = setTimeout(async () => {
     state.richListTimer = null;
@@ -472,7 +503,7 @@ function scheduleRichListCatchup(state) {
     } catch {
       // Ignore transient errors; next request or background tick will retry.
     }
-  }, 150);
+  }, delayMs);
   if (typeof state.richListTimer.unref === 'function') {
     state.richListTimer.unref();
   }
@@ -487,100 +518,93 @@ async function syncRichList(state, info) {
   const prunedBelow = Math.max(0, Number(info?.pruned_below_height ?? 0));
   const rl = state.richList;
 
-  if (state.richListInFlight) return state.richListInFlight;
+  return runSingleFlight(state, 'richListInFlight', async () => {
+    unwindRichListForReorg(state, tip);
 
-  state.richListInFlight = (async () => {
-    try {
-      unwindRichListForReorg(state, tip);
-
-      if (rl.syncedHeight >= tip) {
-        rl.pruned = false;
-        rl.prunedBelowHeight = prunedBelow;
-        return;
-      }
-
-      if (prunedBelow > 1 && rl.syncedHeight + 1 < prunedBelow) {
-        rl.pruned = true;
-        rl.prunedBelowHeight = prunedBelow;
-        invalidateLedgerCaches(state);
-        return;
-      }
-
+    if (rl.syncedHeight >= tip) {
       rl.pruned = false;
       rl.prunedBelowHeight = prunedBelow;
-      rl.verboseUnsupported = false;
+      if (rl.dirty) await persistRichList(state);
+      return;
+    }
 
-      const startedAt = Date.now();
-      let processed = 0;
+    if (prunedBelow > 1 && rl.syncedHeight + 1 < prunedBelow) {
+      rl.pruned = true;
+      rl.prunedBelowHeight = prunedBelow;
+      invalidateLedgerCaches(state);
+      return;
+    }
 
-      while (
-        rl.syncedHeight < tip &&
-        processed < RICH_LIST_MAX_BLOCKS_PER_SYNC &&
-        Date.now() - startedAt < RICH_LIST_BUDGET_MS
-      ) {
-        const start = rl.syncedHeight + 1;
-        const remaining = Math.min(
-          RICH_LIST_CHUNK,
-          tip - start + 1,
-          RICH_LIST_MAX_BLOCKS_PER_SYNC - processed
-        );
-        const heights = Array.from({ length: remaining }, (_, i) => start + i);
+    rl.pruned = false;
+    rl.prunedBelowHeight = prunedBelow;
+    rl.verboseUnsupported = false;
 
-        const results = await mapLimit(heights, 8, async (height) => {
-          try {
-            const block = await rpc('get_block', { height, verbose: true });
-            return { height, block, error: null };
-          } catch (error) {
-            return { height, block: null, error };
-          }
-        });
+    const startedAt = Date.now();
+    let processed = 0;
 
-        let stopped = false;
-        for (const item of results) {
-          if (item.error) {
-            if (/pruned/i.test(item.error?.message ?? '')) {
-              rl.pruned = true;
-              rl.prunedBelowHeight = Math.max(rl.prunedBelowHeight, item.height + 1);
-              invalidateLedgerCaches(state);
-            }
-            stopped = true;
-            break;
-          }
-          if (!item.block || !Array.isArray(item.block.txs)) {
-            rl.verboseUnsupported = true;
+    while (
+      rl.syncedHeight < tip &&
+      processed < RICH_LIST_MAX_BLOCKS_PER_SYNC &&
+      Date.now() - startedAt < RICH_LIST_BUDGET_MS
+    ) {
+      const start = rl.syncedHeight + 1;
+      const remaining = Math.min(
+        RICH_LIST_CHUNK,
+        tip - start + 1,
+        RICH_LIST_MAX_BLOCKS_PER_SYNC - processed
+      );
+      const heights = Array.from({ length: remaining }, (_, i) => start + i);
+
+      const results = await mapLimit(heights, 8, async (height) => {
+        try {
+          const block = await rpc('get_block', { height, verbose: true });
+          return { height, block, error: null };
+        } catch (error) {
+          return { height, block: null, error };
+        }
+      });
+
+      let stopped = false;
+      for (const item of results) {
+        if (item.error) {
+          if (/pruned/i.test(item.error?.message ?? '')) {
+            rl.pruned = true;
+            rl.prunedBelowHeight = Math.max(rl.prunedBelowHeight, item.height + 1);
             invalidateLedgerCaches(state);
-            stopped = true;
-            break;
           }
-
-          // Opportunistically enrich the chain analytics block record if not yet decoded.
-          const existingBlock = state.blocks.get(item.height);
-          if (existingBlock && !existingBlock.decoded) {
-            const updated = enrichBlockFromVerbose(existingBlock, item.block);
-            if (updated !== existingBlock) {
-              state.blocks.set(item.height, updated);
-              state.blocksDirty = true;
-            }
-          }
-
-          applyBlockToRichList(state, item.height, item.block);
-          processed += 1;
+          stopped = true;
+          break;
+        }
+        if (!item.block || !Array.isArray(item.block.txs)) {
+          rl.verboseUnsupported = true;
+          invalidateLedgerCaches(state);
+          stopped = true;
+          break;
         }
 
-        if (stopped) break;
+        // Opportunistically enrich the chain analytics block record if not yet decoded.
+        const existingBlock = state.blocks.get(item.height);
+        if (existingBlock && !existingBlock.decoded) {
+          const updated = enrichBlockFromVerbose(existingBlock, item.block);
+          if (updated !== existingBlock) {
+            state.blocks.set(item.height, updated);
+            state.blocksDirty = true;
+          }
+        }
+
+        applyBlockToRichList(state, item.height, item.block);
+        processed += 1;
       }
 
-      await Promise.all([persistRichList(state), persistBlocks(state)]);
-
-      if (rl.syncedHeight < tip && !rl.pruned && !rl.verboseUnsupported) {
-        scheduleRichListCatchup(state);
-      }
-    } finally {
-      state.richListInFlight = null;
+      if (stopped) break;
     }
-  })();
 
-  return state.richListInFlight;
+    await Promise.all([persistRichList(state), persistBlocks(state)]);
+
+    if (rl.syncedHeight < tip && !rl.pruned && !rl.verboseUnsupported) {
+      scheduleRichListCatchup(state, processed > 0 ? 150 : 5_000);
+    }
+  });
 }
 
 function getCachedRichList(state, info) {
@@ -751,120 +775,112 @@ async function syncChainIndex(state, info) {
   ) {
     return;
   }
-  if (state.syncInFlight) return state.syncInFlight;
+  return runSingleFlight(state, 'syncInFlight', async () => {
+    // Remove any stale blocks above current tip (e.g. after a reorg).
+    for (const h of state.blocks.keys()) {
+      if (h > tip) {
+        state.blocks.delete(h);
+        state.blocksDirty = true;
+      }
+    }
 
-  state.syncInFlight = (async () => {
-    try {
-      // Remove any stale blocks above current tip (e.g. after a reorg).
-      for (const h of state.blocks.keys()) {
-        if (h > tip) {
-          state.blocks.delete(h);
+    // Find contiguous cached frontier.
+    let highestCached = -1;
+    for (const h of state.blocks.keys()) {
+      if (h > highestCached) highestCached = h;
+    }
+
+    // Re-verify the last REORG_WINDOW blocks to detect shallow reorgs cleanly.
+    const reorgStart = Math.max(0, highestCached - REORG_WINDOW + 1);
+    if (highestCached >= 0) {
+      const tailCheck = await getHeadersRange({
+        fromHeight: reorgStart,
+        count: Math.min(HEADERS_CHUNK, tip - reorgStart + 1)
+      });
+      let forkHeight = null;
+      for (const hdr of tailCheck.headers) {
+        const h = Number(hdr.height);
+        const existing = state.blocks.get(h);
+        if (existing && existing.hash && existing.hash !== hdr.hash) {
+          forkHeight = forkHeight === null ? h : Math.min(forkHeight, h);
+        }
+      }
+      if (forkHeight !== null) {
+        for (const h of state.blocks.keys()) {
+          if (h >= forkHeight) state.blocks.delete(h);
+        }
+        state.blocksDirty = true;
+      }
+    }
+
+    // Determine lowest missing height from 0..tip.
+    let firstMissing = 0;
+    while (firstMissing <= tip && state.blocks.has(firstMissing)) {
+      firstMissing += 1;
+    }
+
+    // Fetch missing headers in 2000-block chunks.
+    let cursor = firstMissing;
+    while (cursor <= tip) {
+      const count = Math.min(HEADERS_CHUNK, tip - cursor + 1);
+      const page = await getHeadersRange({ fromHeight: cursor, count });
+      if (!page.headers || page.headers.length === 0) break;
+
+      let maxFetched = cursor - 1;
+      for (const hdr of page.headers) {
+        const h = Number(hdr.height);
+        if (!Number.isFinite(h)) continue;
+        const existing = state.blocks.get(h);
+        if (!existing || existing.hash !== hdr.hash) {
+          state.blocks.set(h, summarizeHeader(hdr));
           state.blocksDirty = true;
         }
+        if (h > maxFetched) maxFetched = h;
       }
+      if (maxFetched < cursor) break;
+      cursor = maxFetched + 1;
+    }
 
-      // Find contiguous cached frontier.
-      let highestCached = -1;
-      for (const h of state.blocks.keys()) {
-        if (h > highestCached) highestCached = h;
+    // Decode fee metrics for blocks that contain user transactions (newest first).
+    const prunedBelow = Number(info?.pruned_below_height ?? 0);
+    const pendingHeights = [];
+    for (let h = tip; h >= 0 && pendingHeights.length < VERBOSE_BATCH_PER_SYNC; h -= 1) {
+      const entry = state.blocks.get(h);
+      if (!entry) continue;
+      if (entry.decoded || entry.pruned) continue;
+      if (h < prunedBelow) {
+        entry.pruned = true;
+        state.blocksDirty = true;
+        continue;
       }
+      pendingHeights.push(h);
+    }
 
-      // Re-verify the last REORG_WINDOW blocks to detect shallow reorgs cleanly.
-      const reorgStart = Math.max(0, highestCached - REORG_WINDOW + 1);
-      if (highestCached >= 0) {
-        const tailCheck = await getHeadersRange({
-          fromHeight: reorgStart,
-          count: Math.min(HEADERS_CHUNK, tip - reorgStart + 1)
-        });
-        let forkHeight = null;
-        for (const hdr of tailCheck.headers) {
-          const h = Number(hdr.height);
-          const existing = state.blocks.get(h);
-          if (existing && existing.hash && existing.hash !== hdr.hash) {
-            forkHeight = forkHeight === null ? h : Math.min(forkHeight, h);
-          }
-        }
-        if (forkHeight !== null) {
-          for (const h of state.blocks.keys()) {
-            if (h >= forkHeight) state.blocks.delete(h);
-          }
-          state.blocksDirty = true;
-        }
-      }
-
-      // Determine lowest missing height from 0..tip.
-      let firstMissing = 0;
-      while (firstMissing <= tip && state.blocks.has(firstMissing)) {
-        firstMissing += 1;
-      }
-
-      // Fetch missing headers in 2000-block chunks.
-      let cursor = firstMissing;
-      while (cursor <= tip) {
-        const count = Math.min(HEADERS_CHUNK, tip - cursor + 1);
-        const page = await getHeadersRange({ fromHeight: cursor, count });
-        if (!page.headers || page.headers.length === 0) break;
-
-        let maxFetched = cursor - 1;
-        for (const hdr of page.headers) {
-          const h = Number(hdr.height);
-          if (!Number.isFinite(h)) continue;
-          const existing = state.blocks.get(h);
-          if (!existing || existing.hash !== hdr.hash) {
-            state.blocks.set(h, summarizeHeader(hdr));
+    if (pendingHeights.length > 0) {
+      await mapLimit(pendingHeights, 4, async (height) => {
+        const entry = state.blocks.get(height);
+        if (!entry) return;
+        try {
+          const block = await rpc('get_block', { height, verbose: true });
+          const updated = enrichBlockFromVerbose(entry, block);
+          if (updated !== entry) {
+            state.blocks.set(height, updated);
             state.blocksDirty = true;
           }
-          if (h > maxFetched) maxFetched = h;
-        }
-        if (maxFetched < cursor) break;
-        cursor = maxFetched + 1;
-      }
-
-      // Decode fee metrics for blocks that contain user transactions (newest first).
-      const prunedBelow = Number(info?.pruned_below_height ?? 0);
-      const pendingHeights = [];
-      for (let h = tip; h >= 0 && pendingHeights.length < VERBOSE_BATCH_PER_SYNC; h -= 1) {
-        const entry = state.blocks.get(h);
-        if (!entry) continue;
-        if (entry.decoded || entry.pruned) continue;
-        if (h < prunedBelow) {
-          entry.pruned = true;
-          state.blocksDirty = true;
-          continue;
-        }
-        pendingHeights.push(h);
-      }
-
-      if (pendingHeights.length > 0) {
-        await mapLimit(pendingHeights, 4, async (height) => {
-          const entry = state.blocks.get(height);
-          if (!entry) return;
-          try {
-            const block = await rpc('get_block', { height, verbose: true });
-            const updated = enrichBlockFromVerbose(entry, block);
-            if (updated !== entry) {
-              state.blocks.set(height, updated);
-              state.blocksDirty = true;
-            }
-          } catch (err) {
-            if (/pruned/i.test(err?.message ?? '')) {
-              entry.pruned = true;
-              state.blocksDirty = true;
-            }
+        } catch (err) {
+          if (/pruned/i.test(err?.message ?? '')) {
+            entry.pruned = true;
+            state.blocksDirty = true;
           }
-        });
-      }
-
-      state.lastSyncedTip = tip;
-      state.lastSyncedHash = tipHash ?? state.blocks.get(tip)?.hash ?? null;
-      state.lastSyncMs = Date.now();
-      await persistBlocks(state);
-    } finally {
-      state.syncInFlight = null;
+        }
+      });
     }
-  })();
 
-  return state.syncInFlight;
+    state.lastSyncedTip = tip;
+    state.lastSyncedHash = state.blocks.get(tip)?.hash ?? tipHash ?? null;
+    state.lastSyncMs = Date.now();
+    await persistBlocks(state);
+  });
 }
 
 function hasPendingVerbose(state, tip) {
@@ -899,93 +915,85 @@ async function refreshNodes(state, info, { force = false } = {}) {
     now - state.lastCrawlMs >= analyticsCfg.crawlIntervalMs;
 
   if (!stale) return state.lastCrawl;
-  if (state.crawlInFlight) return state.crawlInFlight;
+  return runSingleFlight(state, 'crawlInFlight', async () => {
+    const [localConnected, mempool] = await Promise.all([
+      getLocalPeersSafe(),
+      getMempool().catch(() => ({ count: 0, bytes: 0, txs: [] }))
+    ]);
 
-  state.crawlInFlight = (async () => {
-    try {
-      const [localConnected, mempool] = await Promise.all([
-        getLocalPeersSafe(),
-        getMempool().catch(() => ({ count: 0, bytes: 0, txs: [] }))
-      ]);
+    const previouslySeen = (state.lastCrawl?.nodes ?? [])
+      .filter((n) => n && !n.isPrivate && n.reachable)
+      .map((n) => n.addr);
 
-      const previouslySeen = (state.lastCrawl?.nodes ?? [])
-        .filter((n) => n && !n.isPrivate && n.reachable)
-        .map((n) => n.addr);
+    const network = String(info?.network ?? 'mainnet').toLowerCase();
+    const crawlPublic = analyticsCfg.crawlEnabled && network !== 'devnet';
 
-      const network = String(info?.network ?? 'mainnet').toLowerCase();
-      const crawlPublic = analyticsCfg.crawlEnabled && network !== 'devnet';
+    const crawl = await crawlNetwork({
+      network,
+      height: Number(info?.height ?? 0),
+      tipHash: String(info?.tip_hash ?? ''),
+      localConnectedPeers: localConnected,
+      localKnownPeers: Array.isArray(info?.peers) ? info.peers : [],
+      previouslySeenPeers: previouslySeen,
+      crawlPublic
+    });
 
-      const crawl = await crawlNetwork({
-        network,
+    // Enrich public IPs with GeoIP metadata (cached for 7 days).
+    const publicIps = crawl.nodes.filter((n) => !n.isPrivate).map((n) => n.host);
+    const geoMap = await geolocateIps(publicIps);
+
+    const enrichedNodes = crawl.nodes.map((node) => ({
+      ...node,
+      geo: node.isPrivate ? null : geoMap.get(node.host) ?? null
+    }));
+
+    const summary = summarizeNodes(enrichedNodes, info?.height ?? null);
+    const result = {
+      crawledAt: crawl.crawledAt,
+      durationMs: crawl.durationMs,
+      crawlEnabled: crawl.crawlEnabled,
+      geoEnabled: analyticsCfg.geoEnabled,
+      probedCount: crawl.probedCount,
+      localConnectedCount: Number(info?.connected_peers ?? localConnected.length),
+      banCount: Number(info?.ban_count ?? 0),
+      summary,
+      nodes: enrichedNodes
+    };
+
+    state.lastCrawl = result;
+    state.lastCrawlMs = Date.now();
+    await writeStoreJson(`${state.key}-nodes`, result);
+
+    // Append a periodic time-series snapshot for Node Count / Network Health over time.
+    const nowSec = Math.floor(Date.now() / 1000);
+    const lastSnap = state.snapshots[state.snapshots.length - 1];
+    if (!lastSnap || nowSec - Number(lastSnap.ts) >= MIN_SNAPSHOT_GAP_SECS) {
+      const recentHeaders = Array.from(state.blocks.values())
+        .filter((b) => b.height > 0)
+        .sort((a, b) => a.height - b.height)
+        .slice(-16);
+      const netStats = networkStats(recentHeaders);
+      const mpFees = feeStats(mempool?.txs ?? []);
+
+      state.snapshots.push({
+        ts: nowSec,
         height: Number(info?.height ?? 0),
-        tipHash: String(info?.tip_hash ?? ''),
-        localConnectedPeers: localConnected,
-        localKnownPeers: Array.isArray(info?.peers) ? info.peers : [],
-        previouslySeenPeers: previouslySeen,
-        crawlPublic
+        reachableNodes: summary.reachableCount,
+        knownNodes: summary.totalKnown,
+        connectedPeers: Number(info?.connected_peers ?? localConnected.length),
+        syncedNodes: summary.syncedCount,
+        countryCount: summary.countryCount,
+        mempoolCount: Number(mempool?.count ?? info?.mempool_len ?? 0),
+        mempoolBytes: Number(mempool?.bytes ?? info?.mempool_bytes ?? 0),
+        mempoolMedianFee: mpFees.empty ? 0 : Number(mpFees.medium ?? 0),
+        utxoCount: Number(info?.utxo_count ?? 0),
+        hashrate: netStats.hashrate ?? null
       });
-
-      // Enrich public IPs with GeoIP metadata (cached for 7 days).
-      const publicIps = crawl.nodes.filter((n) => !n.isPrivate).map((n) => n.host);
-      const geoMap = await geolocateIps(publicIps);
-
-      const enrichedNodes = crawl.nodes.map((node) => ({
-        ...node,
-        geo: node.isPrivate ? null : geoMap.get(node.host) ?? null
-      }));
-
-      const summary = summarizeNodes(enrichedNodes, info?.height ?? null);
-      const result = {
-        crawledAt: crawl.crawledAt,
-        durationMs: crawl.durationMs,
-        crawlEnabled: crawl.crawlEnabled,
-        geoEnabled: analyticsCfg.geoEnabled,
-        probedCount: crawl.probedCount,
-        localConnectedCount: Number(info?.connected_peers ?? localConnected.length),
-        banCount: Number(info?.ban_count ?? 0),
-        summary,
-        nodes: enrichedNodes
-      };
-
-      state.lastCrawl = result;
-      state.lastCrawlMs = Date.now();
-      await writeStoreJson(`${state.key}-nodes`, result);
-
-      // Append a periodic time-series snapshot for Node Count / Network Health over time.
-      const nowSec = Math.floor(Date.now() / 1000);
-      const lastSnap = state.snapshots[state.snapshots.length - 1];
-      if (!lastSnap || nowSec - Number(lastSnap.ts) >= MIN_SNAPSHOT_GAP_SECS) {
-        const recentHeaders = Array.from(state.blocks.values())
-          .filter((b) => b.height > 0)
-          .sort((a, b) => a.height - b.height)
-          .slice(-16);
-        const netStats = networkStats(recentHeaders);
-        const mpFees = feeStats(mempool?.txs ?? []);
-
-        state.snapshots.push({
-          ts: nowSec,
-          height: Number(info?.height ?? 0),
-          reachableNodes: summary.reachableCount,
-          knownNodes: summary.totalKnown,
-          connectedPeers: Number(info?.connected_peers ?? localConnected.length),
-          syncedNodes: summary.syncedCount,
-          countryCount: summary.countryCount,
-          mempoolCount: Number(mempool?.count ?? info?.mempool_len ?? 0),
-          mempoolBytes: Number(mempool?.bytes ?? info?.mempool_bytes ?? 0),
-          mempoolMedianFee: mpFees.empty ? 0 : Number(mpFees.medium ?? 0),
-          utxoCount: Number(info?.utxo_count ?? 0),
-          hashrate: netStats.hashrate ?? null
-        });
-        await persistSnapshots(state);
-      }
-
-      return result;
-    } finally {
-      state.crawlInFlight = null;
+      await persistSnapshots(state);
     }
-  })();
 
-  return state.crawlInFlight;
+    return result;
+  });
 }
 
 /**
