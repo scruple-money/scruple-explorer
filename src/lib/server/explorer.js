@@ -18,6 +18,7 @@ import {
   workFromHex,
   workToHex
 } from '$lib/format.js';
+import { summarizeAddressActivity } from '$lib/address.js';
 import { publicConfig } from './config.js';
 import { isUnknownMethod, rpc, RpcError } from './rpc.js';
 
@@ -716,33 +717,7 @@ export async function getAddressDetail(address) {
       throw toExplorerError(utxoResult.reason);
     }
 
-    const cleanHistory = history
-      .map(({ raw_hex, ...entry }) => entry)
-      .sort((a, b) => {
-        const aPending = a.block_height == null;
-        const bPending = b.block_height == null;
-        if (aPending !== bPending) return aPending ? -1 : 1;
-        return Number(b.block_height ?? 0) - Number(a.block_height ?? 0);
-      });
-
-    const matureBalance = sumAmounts(utxos.filter((u) => u.mature), (u) => u.amount);
-    const immatureBalance = sumAmounts(utxos.filter((u) => !u.mature), (u) => u.amount);
-    const totalBalance = matureBalance + immatureBalance;
-    const received = sumAmounts(
-      cleanHistory.filter((entry) => Number(entry.amount) > 0),
-      (entry) => entry.amount
-    );
-    const sent = sumAmounts(
-      cleanHistory.filter((entry) => Number(entry.amount) < 0),
-      (entry) => -Number(entry.amount)
-    );
-    // Only debit entries represent fees this address actually paid. A received
-    // transaction's fee belongs to the sender, not to this address.
-    const fees = sumAmounts(
-      cleanHistory.filter((entry) => Number(entry.amount) < 0),
-      (entry) => entry.fee
-    );
-    const pending = cleanHistory.filter((entry) => entry.block_height == null).length;
+    const summary = summarizeAddressActivity({ utxos, history });
 
     return {
       address: parsed.address,
@@ -753,17 +728,7 @@ export async function getAddressDetail(address) {
       prefix: parsed.prefix,
       version: parsed.version,
       hash: parsed.hash,
-      balance: matureBalance.toString(),
-      immature: immatureBalance.toString(),
-      totalBalance: totalBalance.toString(),
-      received: received.toString(),
-      sent: sent.toString(),
-      fees: fees.toString(),
-      txCount: cleanHistory.length,
-      pending,
-      utxoCount: utxos.length,
-      utxos: utxos.sort((a, b) => Number(b.outpoint?.height ?? 0) - Number(a.outpoint?.height ?? 0)),
-      history: cleanHistory,
+      ...summary,
       historyUnavailable,
       config: publicConfig()
     };

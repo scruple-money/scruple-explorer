@@ -47,6 +47,11 @@ import {
   parsePeerAddr,
   summarizeNodes
 } from '../src/lib/analytics.js';
+import {
+  classifyAddressHistoryDirection,
+  normalizeAddressHistoryEntry,
+  summarizeAddressActivity
+} from '../src/lib/address.js';
 
 let checks = 0;
 
@@ -583,5 +588,266 @@ const tx22 = miningResult.payouts.find((p) => p.txid === '22'.repeat(32));
 ok(Boolean(tx22), 'mining payout tx22 present');
 eq(tx22.changeOutputs, 1, 'mining payout tx22 detected 1 pool change output');
 eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
+
+// Address history direction & confirmed/pending balance summary
+{
+  const targetHash = 'bc85d0ac50dd488dd50ee009b523d3a1b34aefd3d20aa0f82bc108bb5aa44289';
+  const extHash = '4a6eeee764aea0074a8cbbef6b27c6a891f51c763a48993cf704419bd6ca1b09';
+  const pendingTxid = '8739950b1844a9c2f75930c45e513521d3aafce1ceb2001ba192735010fdbe68';
+  const tx1286 = '9a640a36884aa25e8ab5cf2ac2e1d6a9fc7afa01342c9da386d952d34f88a2b4';
+  const tx1282 = '69c91ab945887ce18b427b6569e6bb98cce7f7c1bd338ea215e8ad17982dcdda';
+
+  // Exact regression case: multi-address consolidation in mempool where the node
+  // returned direction="sent" despite net +7.99015391 XSL to this address.
+  const pendingSummary = summarizeAddressActivity({
+    utxos: [
+      {
+        outpoint: { height: 1286, tx_index: 1, out_index: 0 },
+        txid: tx1286,
+        amount: 100_000_000,
+        addr_version: 1,
+        addr_hash: targetHash,
+        coinbase: false,
+        mature: true
+      },
+      {
+        outpoint: { height: 1282, tx_index: 1, out_index: 0 },
+        txid: tx1282,
+        amount: 100_984_609,
+        addr_version: 1,
+        addr_hash: targetHash,
+        coinbase: false,
+        mature: true
+      }
+    ],
+    history: [
+      {
+        txid: pendingTxid,
+        direction: 'sent',
+        amount: 799_015_391,
+        fee: 2986,
+        block_height: null,
+        timestamp: null,
+        confirmations: 0,
+        coinbase: false,
+        wallet_inputs: [
+          { addr_hash: targetHash, amount: 100_984_609, outpoint: { height: 1282, tx_index: 1, out_index: 0 } },
+          { addr_hash: targetHash, amount: 100_000_000, outpoint: { height: 1286, tx_index: 1, out_index: 0 } }
+        ],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 1_000_000_000, out_index: 1 }],
+        external_outputs: [{ addr_hash: extHash, amount: 63_977_914, out_index: 0 }],
+        raw_hex: 'deadbeef'
+      },
+      {
+        txid: tx1286,
+        direction: 'received',
+        amount: 100_000_000,
+        fee: 763,
+        block_height: 1286,
+        timestamp: 1796778810,
+        confirmations: 15,
+        coinbase: false,
+        wallet_inputs: [],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 100_000_000, out_index: 0 }],
+        external_outputs: []
+      },
+      {
+        txid: tx1282,
+        direction: 'received',
+        amount: 100_984_609,
+        fee: 1138,
+        block_height: 1282,
+        timestamp: 1796777711,
+        confirmations: 19,
+        coinbase: false,
+        wallet_inputs: [],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 100_984_609, out_index: 0 }],
+        external_outputs: []
+      }
+    ]
+  });
+
+  eq(pendingSummary.balance, '200984609', 'pending case confirmed mature balance');
+  eq(pendingSummary.totalBalance, '200984609', 'pending case confirmed totalBalance');
+  eq(pendingSummary.received, '200984609', 'pending case confirmed received excludes mempool');
+  eq(pendingSummary.sent, '0', 'pending case confirmed sent excludes mempool');
+  eq(pendingSummary.fees, '0', 'pending case fees paid');
+  eq(pendingSummary.pending, 1, 'pending case pending tx count');
+  eq(pendingSummary.pendingReceived, '1000000000', 'pending case pendingReceived');
+  eq(pendingSummary.pendingSent, '200984609', 'pending case pendingSent');
+  eq(pendingSummary.pendingBalance, '799015391', 'pending case signed pendingBalance');
+  eq(pendingSummary.projectedBalance, '1000000000', 'pending case projectedBalance 10 XSL');
+  eq(pendingSummary.history[0].direction, 'received', 'net-positive consolidation reclassified as received');
+  eq(pendingSummary.history[0].amount, 799_015_391, 'net-positive consolidation amount preserved');
+  ok(!('raw_hex' in pendingSummary.history[0]), 'raw_hex stripped from history');
+  eq(pendingSummary.utxos[0].spending_txid, pendingTxid, 'utxo 1286 tagged as spending by mempool tx');
+  eq(pendingSummary.utxos[1].spending_txid, pendingTxid, 'utxo 1282 tagged as spending by mempool tx');
+  eq(pendingSummary.pendingOutputs.length, 1, '1 pending output exposed');
+  eq(pendingSummary.pendingOutputs[0].amount, 1_000_000_000, 'pending output is 10 XSL');
+  eq(pendingSummary.pendingOutputs[0].out_index, 1, 'pending output index preserved');
+
+  // Same consolidation once confirmed in block 1301: received - sent === balance === 10 XSL
+  const confirmedSummary = summarizeAddressActivity({
+    utxos: [
+      {
+        outpoint: { height: 1301, tx_index: 1, out_index: 1 },
+        txid: pendingTxid,
+        amount: 1_000_000_000,
+        addr_version: 1,
+        addr_hash: targetHash,
+        coinbase: false,
+        mature: true
+      }
+    ],
+    history: [
+      {
+        txid: pendingTxid,
+        direction: 'sent',
+        amount: 799_015_391,
+        fee: 2986,
+        block_height: 1301,
+        timestamp: 1796780000,
+        confirmations: 1,
+        coinbase: false,
+        wallet_inputs: [
+          { addr_hash: targetHash, amount: 100_984_609, outpoint: { height: 1282, tx_index: 1, out_index: 0 } },
+          { addr_hash: targetHash, amount: 100_000_000, outpoint: { height: 1286, tx_index: 1, out_index: 0 } }
+        ],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 1_000_000_000, out_index: 1 }],
+        external_outputs: [{ addr_hash: extHash, amount: 63_977_914, out_index: 0 }]
+      },
+      {
+        txid: tx1286,
+        direction: 'received',
+        amount: 100_000_000,
+        fee: 763,
+        block_height: 1286,
+        timestamp: 1796778810,
+        confirmations: 16,
+        coinbase: false,
+        wallet_inputs: [],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 100_000_000, out_index: 0 }],
+        external_outputs: []
+      },
+      {
+        txid: tx1282,
+        direction: 'received',
+        amount: 100_984_609,
+        fee: 1138,
+        block_height: 1282,
+        timestamp: 1796777711,
+        confirmations: 20,
+        coinbase: false,
+        wallet_inputs: [],
+        wallet_outputs: [{ addr_hash: targetHash, amount: 100_984_609, out_index: 0 }],
+        external_outputs: []
+      }
+    ]
+  });
+
+  eq(confirmedSummary.totalBalance, '1000000000', 'confirmed consolidation balance 10 XSL');
+  eq(confirmedSummary.received, '1200984609', 'confirmed gross received');
+  eq(confirmedSummary.sent, '200984609', 'confirmed gross sent');
+  eq(
+    (BigInt(confirmedSummary.received) - BigInt(confirmedSummary.sent)).toString(),
+    confirmedSummary.totalBalance,
+    'confirmed received - sent === balance'
+  );
+  eq(confirmedSummary.pendingBalance, '0', 'no pending delta once confirmed');
+  eq(confirmedSummary.projectedBalance, '1000000000', 'projected equals confirmed once mined');
+  eq(confirmedSummary.pendingOutputs.length, 0, 'no pending outputs once confirmed');
+  eq(confirmedSummary.utxos[0].spending_txid, null, 'confirmed UTXO not spending');
+  eq(confirmedSummary.history[0].direction, 'received', 'confirmed net-positive consolidation stays received');
+
+  // Direction edge cases: coinbase, normal send with change, self-transfer fee burn, net-zero self
+  eq(
+    classifyAddressHistoryDirection({ coinbase: true, direction: 'mined', wallet_inputs: [], wallet_outputs: [{ amount: 100_000_000 }] }),
+    'mined',
+    'direction coinbase -> mined'
+  );
+  eq(
+    classifyAddressHistoryDirection({
+      coinbase: false,
+      direction: 'sent',
+      wallet_inputs: [{ amount: 500_000_000 }],
+      wallet_outputs: [{ amount: 300_000_000 }],
+      external_outputs: [{ amount: 199_999_000 }]
+    }),
+    'sent',
+    'direction net-negative with external output -> sent'
+  );
+  eq(
+    classifyAddressHistoryDirection({
+      coinbase: false,
+      direction: 'self',
+      wallet_inputs: [{ amount: 500_000_000 }],
+      wallet_outputs: [{ amount: 499_999_000 }],
+      external_outputs: []
+    }),
+    'self',
+    'direction net-negative without external output -> self'
+  );
+  eq(
+    classifyAddressHistoryDirection({
+      coinbase: false,
+      direction: 'sent',
+      wallet_inputs: [{ amount: 200_000_000 }],
+      wallet_outputs: [{ amount: 200_000_000 }],
+      external_outputs: [{ amount: 50_000_000 }]
+    }),
+    'self',
+    'direction net-zero -> self'
+  );
+
+  // Pending outgoing spend reduces projectedBalance cleanly and counts confirmed fees only
+  const outgoingSummary = summarizeAddressActivity({
+    utxos: [
+      { outpoint: { height: 10, tx_index: 1, out_index: 0 }, txid: 'aa'.repeat(32), amount: 300_000_000, mature: true }
+    ],
+    history: [
+      {
+        txid: 'bb'.repeat(32),
+        direction: 'sent',
+        amount: -200_000_000,
+        fee: 1500,
+        block_height: null,
+        coinbase: false,
+        wallet_inputs: [{ amount: 300_000_000, outpoint: { height: 10, tx_index: 1, out_index: 0 } }],
+        wallet_outputs: [{ amount: 100_000_000, out_index: 1 }],
+        external_outputs: [{ amount: 199_998_500, out_index: 0 }]
+      },
+      {
+        txid: 'aa'.repeat(32),
+        direction: 'sent',
+        amount: -200_000_000,
+        fee: 1000,
+        block_height: 10,
+        coinbase: false,
+        wallet_inputs: [{ amount: 500_000_000 }],
+        wallet_outputs: [{ amount: 300_000_000, out_index: 0 }],
+        external_outputs: [{ amount: 199_999_000, out_index: 1 }]
+      },
+      {
+        txid: 'cc'.repeat(32),
+        direction: 'received',
+        amount: 500_000_000,
+        fee: 500,
+        block_height: 5,
+        coinbase: false,
+        wallet_inputs: [],
+        wallet_outputs: [{ amount: 500_000_000, out_index: 0 }],
+        external_outputs: []
+      }
+    ]
+  });
+
+  eq(outgoingSummary.totalBalance, '300000000', 'outgoing confirmed balance');
+  eq(outgoingSummary.received, '800000000', 'outgoing confirmed gross received (5 + 3 change)');
+  eq(outgoingSummary.sent, '500000000', 'outgoing confirmed gross sent');
+  eq(outgoingSummary.fees, '1000', 'only confirmed debit fee counted');
+  eq(outgoingSummary.pendingBalance, '-200000000', 'pending outgoing delta is negative');
+  eq(outgoingSummary.projectedBalance, '100000000', 'projected balance reflects pending spend');
+  eq(normalizeAddressHistoryEntry(outgoingSummary.history[0]).direction, 'sent', 'pending net-negative stays sent');
+}
 
 console.log(`unit verification passed (${checks} assertions)`);

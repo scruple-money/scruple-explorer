@@ -15,6 +15,7 @@
     formatXsl,
     shortAddress
   } from '$lib/format.js';
+  import { classifyAddressHistoryDirection } from '$lib/address.js';
   import { withBase } from '$lib/paths.js';
 
   let { data } = $props();
@@ -45,16 +46,32 @@
 
   let history = $derived(address?.history ?? []);
   let utxos = $derived(address?.utxos ?? []);
+  let pendingOutputs = $derived(address?.pendingOutputs ?? []);
   let pendingEntries = $derived(history.filter((entry) => entry.block_height == null));
+  let pendingBalance = $derived(asBigInt(address?.pendingBalance) ?? 0n);
+  let projectedBalance = $derived(
+    asBigInt(address?.projectedBalance) ??
+      asBigInt(address?.totalBalance) ??
+      asBigInt(address?.balance) ??
+      0n
+  );
+  let pendingReceived = $derived(asBigInt(address?.pendingReceived) ?? 0n);
+  let pendingSent = $derived(asBigInt(address?.pendingSent) ?? 0n);
 
   let filteredHistory = $derived.by(() => {
     if (filter === 'all') return history;
     if (filter === 'pending') return history.filter((e) => e.block_height == null);
     if (filter === 'in') {
-      return history.filter((e) => e.direction === 'received' || e.direction === 'mined');
+      return history.filter((e) => {
+        const dir = classifyAddressHistoryDirection(e);
+        return dir === 'received' || dir === 'mined';
+      });
     }
     if (filter === 'out') {
-      return history.filter((e) => e.direction === 'sent' || e.direction === 'self');
+      return history.filter((e) => {
+        const dir = classifyAddressHistoryDirection(e);
+        return dir === 'sent' || dir === 'self';
+      });
     }
     return history;
   });
@@ -75,17 +92,19 @@
   }
 
   function directionLabel(entry) {
-    if (entry.coinbase || entry.direction === 'mined') return 'Mined';
-    if (entry.direction === 'received') return 'Received';
-    if (entry.direction === 'sent') return 'Sent';
-    if (entry.direction === 'self') return 'Self';
-    return entry.direction ?? 'Tx';
+    const dir = classifyAddressHistoryDirection(entry);
+    if (dir === 'mined') return 'Mined';
+    if (dir === 'received') return 'Received';
+    if (dir === 'sent') return 'Sent';
+    if (dir === 'self') return 'Self';
+    return dir ?? 'Tx';
   }
 
   function directionClass(entry) {
-    if (entry.direction === 'received' || entry.direction === 'mined' || entry.coinbase) return 'green';
-    if (entry.direction === 'sent') return 'red';
-    if (entry.direction === 'self') return 'blue';
+    const dir = classifyAddressHistoryDirection(entry);
+    if (dir === 'received' || dir === 'mined') return 'green';
+    if (dir === 'sent') return 'red';
+    if (dir === 'self') return 'blue';
     return 'dim';
   }
 
@@ -276,11 +295,25 @@
           </div>
           <div class="mp-row">
             <span class="mp-label">Total received</span>
-            <span class="mp-value green-val">{formatXsl(address.received)}</span>
+            <span class="mp-value">
+              <span class="green-val">{formatXsl(address.received)}</span>
+              {#if pendingReceived > 0n}
+                <span class="muted tiny" title="Unconfirmed mempool outputs to this address">
+                  (+{formatXsl(pendingReceived)} pending)
+                </span>
+              {/if}
+            </span>
           </div>
           <div class="mp-row">
             <span class="mp-label">Total sent</span>
-            <span class="mp-value">{formatXsl(address.sent)}</span>
+            <span class="mp-value">
+              <span>{formatXsl(address.sent)}</span>
+              {#if pendingSent > 0n}
+                <span class="muted tiny" title="Unconfirmed mempool inputs spent from this address">
+                  (+{formatXsl(pendingSent)} pending)
+                </span>
+              {/if}
+            </span>
           </div>
         </div>
 
@@ -288,7 +321,17 @@
           <div class="mp-row">
             <span class="mp-label">Total balance</span>
             <span class="mp-value">
-              <strong class="accent">{formatXsl(address.totalBalance ?? address.balance)}</strong>
+              <strong class="accent" title="Confirmed balance ({formatGrains(address.totalBalance ?? address.balance)})">
+                {formatXsl(address.totalBalance ?? address.balance)}
+              </strong>
+              {#if pendingBalance !== 0n}
+                <span
+                  class="badge {pendingBalance > 0n ? 'green' : 'red'}"
+                  title="Unconfirmed mempool net change ({formatGrains(pendingBalance)}); projected balance once confirmed: {formatXsl(projectedBalance)}"
+                >
+                  {pendingBalance > 0n ? '+' : ''}{formatXsl(pendingBalance)} pending → {formatXsl(projectedBalance)}
+                </span>
+              {/if}
             </span>
           </div>
           <div class="mp-row">
@@ -472,9 +515,14 @@
     <div class="box mt-3">
       <div class="box-title">
         <span>Unspent outputs</span>
-        <span class="mono tiny muted">{formatCount(utxos.length)} UTXO{utxos.length === 1 ? '' : 's'}</span>
+        <span class="mono tiny muted">
+          {formatCount(utxos.length)} UTXO{utxos.length === 1 ? '' : 's'}
+          {#if pendingOutputs.length > 0}
+            · {formatCount(pendingOutputs.length)} pending
+          {/if}
+        </span>
       </div>
-      {#if utxos.length === 0}
+      {#if utxos.length === 0 && pendingOutputs.length === 0}
         <div class="empty-state">
           <strong>No unspent outputs</strong>
           <p>This address currently has no UTXOs in the node's active set.</p>
@@ -492,6 +540,23 @@
               </tr>
             </thead>
             <tbody>
+              {#each pendingOutputs as out}
+                <tr>
+                  <td class="mono muted">
+                    {#if out.out_index != null}
+                      mempool:#{out.out_index}
+                    {:else}
+                      mempool
+                    {/if}
+                  </td>
+                  <td>{#if out.txid}<HashLink value={out.txid} kind="tx" head={12} tail={10} />{:else}—{/if}</td>
+                  <td><span class="badge">Transfer</span></td>
+                  <td><span class="badge gold">Unconfirmed</span></td>
+                  <td class="num">
+                    <span class="val-pill sm gold"><Amount grains={out.amount} /></span>
+                  </td>
+                </tr>
+              {/each}
               {#each utxos as utxo}
                 <tr>
                   <td>
@@ -512,11 +577,22 @@
                     {/if}
                   </td>
                   <td>
-                    {#if utxo.mature}
-                      <span class="badge green">Mature</span>
-                    {:else}
-                      <span class="badge gold">Immature</span>
-                    {/if}
+                    <span class="status-badges">
+                      {#if utxo.mature}
+                        <span class="badge green">Mature</span>
+                      {:else}
+                        <span class="badge gold">Immature</span>
+                      {/if}
+                      {#if utxo.spending_txid}
+                        <a
+                          class="badge gold"
+                          href={withBase(`/tx/${utxo.spending_txid}`)}
+                          title="Spent by unconfirmed mempool transaction {utxo.spending_txid}"
+                        >
+                          Spending
+                        </a>
+                      {/if}
+                    </span>
                   </td>
                   <td class="num">
                     <span class="val-pill sm"><Amount grains={utxo.amount} /></span>
@@ -566,6 +642,13 @@
   .purple-tag {
     background: var(--purple);
     color: #fff;
+  }
+
+  .status-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
   }
 
   .history-section {
