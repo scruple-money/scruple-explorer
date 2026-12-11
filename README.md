@@ -1,6 +1,6 @@
 # scruple-explorer
 
-A self-hosted block explorer for the **Scruple (`XSL` / `℈`)** post-quantum UTXO node, built with **SvelteKit + Svelte 5**. It reads the node's cookie-authenticated JSON-RPC through a server-side proxy, so the RPC cookie never reaches the browser.
+A self-hosted block explorer for the **Scruple (`XSL` / `℈`)** post-quantum UTXO node, built with **SvelteKit + Svelte 5**. It reads the node's cookie-authenticated JSON-RPC through a server-side proxy, so the RPC cookie never reaches the browser. It can also use a local [`scruple-electrum`](https://github.com/scruple-money/scruple-electrum) indexer for instant address lookups, SPV transaction proofs, fee estimates, and live updates.
 
 Live at <https://explorer.scruple.money> (mainnet; the testnet explorer remains at `/testnet`). The project website is <https://scruple.money> and the documentation is at <https://docs.scruple.money>.
 
@@ -25,6 +25,7 @@ The UI is modelled closely on **mempool.space**: a near-black theme with cyan li
 - For fast confirmed-transaction lookups, start the node with `--txindex`.
 - For decoded block transactions, use a current node build that supports `get_block` with `verbose: true`. Older builds fall back to transaction IDs only.
 - An unpruned node for complete block bodies and address history.
+- Optional: a local `scruple-electrum` indexer for fast address balance/UTXO/history, SPV Merkle proofs, fee estimates, DSProofs, and live push updates. Keep it bound to localhost.
 
 The explorer never signs transactions and never holds keys.
 
@@ -67,6 +68,8 @@ The adapter-node server is a normal Node process. Put it behind a reverse proxy 
 
 | Variable | Required | Description |
 | --- | --- | --- |
+| `SCRUPLE_ELECTRUM_URL` | No | Local `scruple-electrum` JSON-RPC endpoint, for example `http://127.0.0.1:50001`. When set, tip/headers, address lookups, transactions with SPV proofs, fee estimates, DSProofs, and live updates are served by Electrum. |
+| `SCRUPLE_ELECTRUM_TIMEOUT_MS` | No | Electrum request timeout in milliseconds. Defaults to `SCRUPLE_RPC_TIMEOUT_MS`. |
 | `SCRUPLE_RPC_URL` | No | Node JSON-RPC URL. Defaults to `http://127.0.0.1:18332`. |
 | `SCRUPLE_COOKIE_FILE` | One of the cookie options | Path to the node's `.cookie` file. Relative paths resolve from the explorer's working directory. |
 | `SCRUPLE_COOKIE` | One of the cookie options | The 64-hex cookie value directly. |
@@ -81,13 +84,19 @@ The adapter-node server is a normal Node process. Put it behind a reverse proxy 
 
 `SCRUPLE_COOKIE` takes precedence over `SCRUPLE_COOKIE_FILE`, which takes precedence over `SCRUPLE_DATA_DIR`.
 
+With `SCRUPLE_ELECTRUM_URL` set, keep the node RPC/cookie configured as well for
+full block bodies, mempool transaction lists, and analytics peer telemetry
+(hybrid mode). Omit `SCRUPLE_RPC_URL` and the cookie to run Electrum-only; block
+pages then show header-only views and mempool transaction lists are unavailable.
+
 ## Security model
 
 - All node RPC calls happen in `src/lib/server/`. The browser only talks to the explorer's own pages and `/api/*` endpoints.
 - The node cookie is read from the environment or file on every request and sent in the `X-Scruple-Cookie` header.
 - The cookie is never included in page data, API responses, HTML, or client bundles.
 - Set `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy` headers are applied by `src/hooks.server.js`.
-- Address history and mempool fee estimates are node-local views, not a global indexer.
+- Address history and fee estimates come from the local node or the local Electrum index; they are not a global indexer.
+- The Electrum endpoint is local and read-only. Keep it bound to loopback; the browser never talks to it directly.
 
 ## Node RPC methods used
 
@@ -107,6 +116,18 @@ The explorer includes graceful fallbacks for older nodes:
 - `verbose: true` unavailable → transaction IDs only for block pages.
 
 For the best experience, run a current node build with `--txindex` and without pruning.
+
+### Electrum methods used
+
+When `SCRUPLE_ELECTRUM_URL` is set:
+
+- `server.features`
+- `blockchain.block.header` / `blockchain.block.headers`
+- `blockchain.address.get_balance` / `listunspent` / `get_history` / `get_mempool`
+- `blockchain.transaction.get` / `get_merkle`
+- `mempool.get_fee_histogram`
+- `blockchain.estimatefee`
+- `blockchain.dsproof.list`
 
 ## Routes
 
@@ -188,5 +209,5 @@ scripts/                     verification scripts
 
 - Address history is replayed by the node on demand and is not a persistent per-address index; large chains may be slow.
 - Pruned nodes may omit historical block bodies and address history.
-- Block and transaction data come directly from the node RPC; this explorer adds no indexer.
+- The explorer is read-only. It can use a local `scruple-electrum` index as an optional backend; without it, it reads the node RPC directly.
 - Scruple is experimental software. This explorer is a read-only view of a node.
