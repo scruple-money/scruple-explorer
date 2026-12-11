@@ -32,6 +32,9 @@
 
   let stats = $derived(mempoolStats(mempool));
   let fees = $derived(feeStats(mempool?.txs ?? []));
+  let feeEstimates = $derived(mempool?.fee_estimates ?? null);
+  let dsproofs = $derived(Array.isArray(mempool?.dsproofs) ? mempool.dsproofs : []);
+  let txListAvailable = $derived(mempool?.tx_list_available !== false);
   let secondsAgo = $derived(Math.max(0, Math.round((live.now - updatedAt) / 1000)));
 
   async function refresh() {
@@ -131,7 +134,9 @@
     <div class="box">
       <div class="box-title">
         <span>Fee estimates</span>
-        <span class="mono tiny muted">local mempool</span>
+        <span class="mono tiny muted">
+          {feeEstimates ? 'scruple-electrum' : 'local mempool'}
+        </span>
       </div>
       {#if !fees.empty}
         <div class="fee-grid">
@@ -154,6 +159,32 @@
         <p class="box-note">
           Percentiles from {formatCount(fees.count)} pending fee rate{fees.count === 1 ? '' : 's'}.
           Maximum observed: {formatFeeNumber(fees.max)} gr/B.
+        </p>
+      {:else if feeEstimates}
+        <div class="fee-grid">
+          <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.slow)}`}>
+            <span class="fee-label">Low Priority (6 blocks)</span>
+            <span class="fee-value">{formatFeeNumber(feeEstimates.slow)} gr/B</span>
+            <span class="fee-note">blockchain.estimatefee</span>
+          </div>
+          <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.medium)}`}>
+            <span class="fee-label">Medium Priority (3 blocks)</span>
+            <span class="fee-value">{formatFeeNumber(feeEstimates.medium)} gr/B</span>
+            <span class="fee-note">blockchain.estimatefee</span>
+          </div>
+          <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.fast)}`}>
+            <span class="fee-label">High Priority (1 block)</span>
+            <span class="fee-value">{formatFeeNumber(feeEstimates.fast)} gr/B</span>
+            <span class="fee-note">blockchain.estimatefee</span>
+          </div>
+        </div>
+        <p class="box-note">
+          Fee estimates provided by <code>scruple-electrum</code>.
+          {#if dsproofs.length > 0}
+            Active 0-conf double-spend proofs: <strong>{formatCount(dsproofs.length)}</strong>.
+          {:else}
+            0 active double-spend fraud proofs.
+          {/if}
         </p>
       {:else}
         <div class="fee-grid">
@@ -179,7 +210,18 @@
           <div><span>Total fees</span><strong>{formatXsl(stats.totalFees)}</strong></div>
         </div>
         <div class="mt-2">
-          <MempoolTable txs={mempool?.txs ?? []} />
+          {#if !txListAvailable && stats.count > 0}
+            <div class="empty-state">
+              <strong>Individual transaction list unavailable in Electrum-only mode</strong>
+              <p>
+                <code>scruple-electrum</code> reports {formatCount(stats.count)} pending transaction{stats.count === 1 ? '' : 's'}
+                ({formatBytes(stats.bytes)}). Configure <code>SCRUPLE_RPC_URL</code> alongside
+                <code>SCRUPLE_ELECTRUM_URL</code> to display the full mempool transaction list.
+              </p>
+            </div>
+          {:else}
+            <MempoolTable txs={mempool?.txs ?? []} />
+          {/if}
         </div>
       </div>
 

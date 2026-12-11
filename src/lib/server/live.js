@@ -1,7 +1,14 @@
-import { invalidateChainCache, invalidateMempoolCache } from './explorer.js';
-import { rpc } from './rpc.js';
+import { isElectrumEnabled } from './config.js';
+import { createElectrumLiveClient } from './electrum.js';
+import {
+  getInfo,
+  getMempool,
+  invalidateChainCache,
+  invalidateMempoolCache
+} from './explorer.js';
 
 const POLL_MS = 2_000;
+const ELECTRUM_POLL_MS = 5_000;
 const HEARTBEAT_MS = 15_000;
 
 /** @type {Set<(event: string, data: unknown) => void>} */
@@ -9,7 +16,9 @@ const subscribers = new Set();
 
 let pollTimer = null;
 let heartbeatTimer = null;
+let electrumWs = null;
 let polling = false;
+let pollQueued = false;
 
 let lastInfo = null;
 let lastMempoolSummary = null;
@@ -32,13 +41,15 @@ function broadcast(event, data) {
 function mempoolFingerprint(mempool) {
   const txs = Array.isArray(mempool?.txs) ? mempool.txs : [];
   const ids = txs.map((t) => String(t.txid ?? '')).sort();
+  const dsproofs = Array.isArray(mempool?.dsproofs) ? mempool.dsproofs.length : 0;
   return {
-    sig: `${mempool?.count ?? txs.length}:${mempool?.bytes ?? 0}:${ids.join(',')}`,
+    sig: `${mempool?.count ?? txs.length}:${mempool?.bytes ?? 0}:${dsproofs}:${ids.join(',')}`,
     txids: new Set(ids),
     summary: {
       count: Number(mempool?.count ?? txs.length),
       bytes: Number(mempool?.bytes ?? 0),
-      totalFees: txs.reduce((sum, tx) => sum + (Number(tx.fee) || 0), 0)
+      totalFees: txs.reduce((sum, tx) => sum + (Number(tx.fee) || 0), 0),
+      dsproofCount: dsproofs
     }
   };
 }
@@ -49,6 +60,8 @@ function infoChanged(prev, next) {
     prev.height !== next.height ||
     prev.tip_hash !== next.tip_hash ||
     prev.mempool_len !== next.mempool_len ||
+    prev.mempool_bytes !== next.mempool_bytes ||
+    prev.dsproof_count !== next.dsproof_count ||
     prev.connected_peers !== next.connected_peers ||
     prev.utxo_count !== next.utxo_count ||
     prev.next_target_bits !== next.next_target_bits
@@ -56,12 +69,17 @@ function infoChanged(prev, next) {
 }
 
 async function pollOnce() {
-  if (polling || subscribers.size === 0) return;
+  if (subscribers.size === 0) return;
+  if (polling) {
+    pollQueued = true;
+    return;
+  }
   polling = true;
+  pollQueued = false;
   try {
     const [infoResult, mempoolResult] = await Promise.allSettled([
-      rpc('info'),
-      rpc('mempool')
+      getInfo(),
+      getMempool()
     ]);
 
     if (infoResult.status !== 'fulfilled') {
@@ -147,12 +165,17 @@ async function pollOnce() {
     // Keep poller resilient across transient errors.
   } finally {
     polling = false;
+    if (pollQueued && subscribers.size > 0) {
+      pollQueued = false;
+      pollOnce();
+    }
   }
 }
 
 function startTimers() {
+  const intervalMs = isElectrumEnabled() ? ELECTRUM_POLL_MS : POLL_MS;
   if (!pollTimer) {
-    pollTimer = setInterval(pollOnce, POLL_MS);
+    pollTimer = setInterval(pollOnce, intervalMs);
     pollTimer.unref?.();
     // Kick off an immediate poll if we have no snapshot yet.
     if (!lastInfo) pollOnce();
@@ -162,6 +185,27 @@ function startTimers() {
       broadcast('ping', { ts: Date.now() });
     }, HEARTBEAT_MS);
     heartbeatTimer.unref?.();
+  }
+  if (isElectrumEnabled() && !electrumWs) {
+    electrumWs = createElectrumLiveClient({
+      onTip(header) {
+        const nextHeight = Number(header?.height);
+        const nextHash = String(header?.hash ?? '');
+        if (
+          lastHeight === null ||
+          nextHeight !== lastHeight ||
+          (nextHash && nextHash !== lastTipHash)
+        ) {
+          invalidateChainCache();
+          pollOnce();
+        }
+      },
+      onDsProof(proof) {
+        invalidateMempoolCache();
+        broadcast('dsproof', { proof, ts: Date.now() });
+        pollOnce();
+      }
+    });
   }
 }
 
@@ -174,6 +218,10 @@ function stopTimersIfIdle() {
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
+  }
+  if (electrumWs) {
+    electrumWs.stop();
+    electrumWs = null;
   }
 }
 

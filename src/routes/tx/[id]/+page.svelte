@@ -184,6 +184,12 @@
         {:else if poolPayout}
           <span class="val-pill sm purple">Pool Payout</span>
         {/if}
+        {#if tx.double_spend_detected}
+          <span class="val-pill sm red">Double-spend detected</span>
+        {/if}
+        {#if tx.lookup === 'electrum'}
+          <span class="badge green" title="Served via scruple-electrum">Electrum</span>
+        {/if}
         {#if tx.block_height !== null && tx.block_height !== undefined}
           <a class="btn sm" href={withBase(`/block/${tx.block_height}`)}>
             Block #{formatCount(tx.block_height)}
@@ -194,6 +200,12 @@
         </button>
       </div>
     </div>
+
+    {#if tx.double_spend_detected}
+      <div class="warning mb-2">
+        <strong>0-conf Double-Spend Proof detected:</strong> A conflicting transaction spending one of this transaction's inputs has been observed on the network. Wait for block confirmation.
+      </div>
+    {/if}
 
     {#if summaryOnly}
       <div class="warning mb-2">
@@ -395,6 +407,23 @@
         This transaction is unconfirmed. Scruple uses Dandelion++ stem relay with an embargo
         timer, so a freshly originated transaction may take a moment to appear on other nodes.
       </div>
+    {/if}
+
+    {#if tx.merkle}
+      <details class="raw mt-3">
+        <summary>
+          SPV Dual-Root Merkle Proof · block #{formatCount(tx.merkle.block_height)}, position #{tx.merkle.pos}, {tx.merkle.tx_branch?.length ?? 0} sibling{(tx.merkle.tx_branch?.length ?? 0) === 1 ? '' : 's'}
+        </summary>
+        <div class="raw-body mono tiny">
+          <div><span class="muted">Witness Merkle root (wt_root):</span> {tx.merkle.wt_root}</div>
+          {#if tx.merkle.tx_branch?.length > 0}
+            <div class="mt-1"><span class="muted">Tx branch siblings:</span></div>
+            <pre class="raw-hex mt-1">{JSON.stringify(tx.merkle.tx_branch, null, 2)}</pre>
+          {:else}
+            <div class="mt-1 muted">Single-transaction block (empty tx_branch; leaf hash equals tx_root).</div>
+          {/if}
+        </div>
+      </details>
     {/if}
 
     {#if tx.raw_hex}

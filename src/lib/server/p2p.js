@@ -135,6 +135,7 @@ export function probePeer({ host, port, network = 'mainnet', height = 0, tipHash
         error: hello ? null : 'timeout'
       });
     }, timeoutMs);
+    timer.unref?.();
 
     sock.on('error', (err) => {
       finish({
@@ -270,10 +271,14 @@ async function resolveDnsSeeds(network) {
     dnsSeeds.map(async (entry) => {
       const parsed = parsePeerAddr(entry);
       if (!parsed) return;
+      let dnsTimer = null;
       try {
         const records = await Promise.race([
           dns.lookup(parsed.host, { all: true }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('dns_timeout')), 3_000))
+          new Promise((_, reject) => {
+            dnsTimer = setTimeout(() => reject(new Error('dns_timeout')), 3_000);
+            dnsTimer.unref?.();
+          })
         ]);
         for (const rec of records ?? []) {
           if (!rec?.address) continue;
@@ -283,6 +288,8 @@ async function resolveDnsSeeds(network) {
         }
       } catch {
         // Seed domain may not resolve in offline/devnet environments.
+      } finally {
+        if (dnsTimer) clearTimeout(dnsTimer);
       }
     })
   );

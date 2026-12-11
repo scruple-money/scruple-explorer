@@ -19,7 +19,12 @@ import {
   workToHex
 } from '$lib/format.js';
 import { summarizeAddressActivity } from '$lib/address.js';
-import { publicConfig } from './config.js';
+import { hasNodeRpcConfig, isElectrumEnabled, publicConfig } from './config.js';
+import {
+  electrumBatchSettled,
+  electrumCall,
+  electrumHealth
+} from './electrum.js';
 import { isUnknownMethod, rpc, RpcError } from './rpc.js';
 
 export class ExplorerError extends Error {
@@ -70,6 +75,8 @@ export function invalidateMempoolCache() {
     if (
       key === 'info' ||
       key === 'mempool' ||
+      key === 'electrum:health' ||
+      key === 'electrum:mempool-meta' ||
       key.startsWith('tx:') ||
       key.startsWith('address:') ||
       key.startsWith('chainviz:')
@@ -85,11 +92,14 @@ export function invalidateChainCache() {
     if (
       key === 'info' ||
       key === 'mempool' ||
+      key === 'electrum:health' ||
+      key === 'electrum:mempool-meta' ||
       key.startsWith('headers:') ||
       key.startsWith('chainviz:') ||
       key.startsWith('tx:') ||
       key.startsWith('address:') ||
-      key.startsWith('block:')
+      key.startsWith('block:') ||
+      key.startsWith('electrum:header:')
     ) {
       cache.delete(key);
     }
@@ -260,11 +270,15 @@ export async function getChainVisualization({ headers, mempool, info }) {
     .map((header) => header.height)
     .join(',')}`;
 
+  const canFetchVerboseBlocks = !isElectrumEnabled() || hasNodeRpcConfig();
   const confirmedBlocks =
     confirmedHeaders.length === 0
       ? []
       : await cached(cacheKey, 10_000, () =>
           mapLimit(confirmedHeaders, 4, async (header) => {
+            if (!canFetchVerboseBlocks) {
+              return blockMetric(null, header);
+            }
             try {
               const block = await getBlockRaw({ height: header.height, verbose: true });
               return blockMetric(block, header);
@@ -287,12 +301,178 @@ export async function getChainVisualization({ headers, mempool, info }) {
   };
 }
 
+function normalizeElectrumHeader(header) {
+  const bitsHex =
+    header?.target_bits_hex ||
+    (typeof header?.target_bits === 'number'
+      ? `0x${(header.target_bits >>> 0).toString(16).padStart(8, '0')}`
+      : String(header?.target_bits ?? ''));
+  const work = workFromBits(bitsHex);
+  return {
+    height: Number(header?.height ?? 0),
+    hash: String(header?.hash ?? ''),
+    prev_hash: String(header?.prev_hash ?? ''),
+    merkle_root: String(header?.merkle_root ?? ''),
+    timestamp: Number(header?.timestamp ?? 0),
+    target_bits: bitsHex,
+    nonce: Number(header?.nonce ?? 0),
+    work: workToHex(work),
+    raw_header_hex: header?.hex ?? null,
+    tx_count: header?.tx_count ?? null,
+    bytes: header?.bytes ?? null
+  };
+}
+
+function histogramTotalBytes(histogram) {
+  if (!Array.isArray(histogram) || histogram.length === 0) return 0;
+  const last = histogram[histogram.length - 1];
+  if (Array.isArray(last) && Number.isFinite(Number(last[1]))) {
+    return Math.max(0, Number(last[1]));
+  }
+  return 0;
+}
+
+async function getElectrumFeatures() {
+  return cached('electrum:features', 60_000, () => electrumCall('server.features', []));
+}
+
+async function getElectrumHealthCached() {
+  return cached('electrum:health', 1_500, () => electrumHealth());
+}
+
+/**
+ * Shared cached fetch of mempool fee histogram, fee estimates, and active DSProofs.
+ * Reused by both `getInfo()` and `getMempool()` so live polling does not issue duplicate
+ * 5-item Electrum RPC batches every tick.
+ */
+async function getElectrumMempoolMeta() {
+  return cached('electrum:mempool-meta', 2_500, async () => {
+    const batch = await electrumBatchSettled([
+      { method: 'blockchain.dsproof.list', params: [] },
+      { method: 'mempool.get_fee_histogram', params: [] },
+      { method: 'blockchain.estimatefee', params: [1] },
+      { method: 'blockchain.estimatefee', params: [3] },
+      { method: 'blockchain.estimatefee', params: [6] }
+    ]);
+    const dsproofs =
+      batch[0]?.status === 'fulfilled' && Array.isArray(batch[0].value) ? batch[0].value : [];
+    const histogram =
+      batch[1]?.status === 'fulfilled' && Array.isArray(batch[1].value) ? batch[1].value : [];
+    const est1 =
+      batch[2]?.status === 'fulfilled' && Number.isFinite(Number(batch[2].value))
+        ? Number(batch[2].value)
+        : 1;
+    const est3 =
+      batch[3]?.status === 'fulfilled' && Number.isFinite(Number(batch[3].value))
+        ? Number(batch[3].value)
+        : 1;
+    const est6 =
+      batch[4]?.status === 'fulfilled' && Number.isFinite(Number(batch[4].value))
+        ? Number(batch[4].value)
+        : 1;
+    return {
+      dsproofs,
+      histogram,
+      histogramBytes: histogramTotalBytes(histogram),
+      feeEstimates: { fast: est1, medium: est3, slow: est6 }
+    };
+  });
+}
+
+async function getElectrumHeader(height) {
+  const h = Math.max(0, Math.trunc(Number(height)));
+  return cached(`electrum:header:${h}`, 60_000, () =>
+    electrumCall('blockchain.block.header', [h])
+  );
+}
+
 export async function getInfo() {
-  return cached('info', 1_000, () => rpc('info'));
+  return cached('info', 2_000, async () => {
+    if (!isElectrumEnabled()) {
+      return rpc('info');
+    }
+
+    const [health, features, mpMeta, nodeInfo] = await Promise.all([
+      getElectrumHealthCached(),
+      getElectrumFeatures(),
+      getElectrumMempoolMeta(),
+      hasNodeRpcConfig() ? rpc('info').catch(() => null) : Promise.resolve(null)
+    ]);
+
+    const height = Number(health?.height ?? nodeInfo?.height ?? 0);
+    const tipHeader = await getElectrumHeader(height).catch(() => null);
+    const { dsproofs, histogramBytes, feeEstimates } = mpMeta;
+
+    const tipBitsHex =
+      tipHeader?.target_bits_hex ??
+      (typeof tipHeader?.target_bits === 'number'
+        ? `0x${(tipHeader.target_bits >>> 0).toString(16).padStart(8, '0')}`
+        : null);
+
+    return {
+      ...(nodeInfo ?? {}),
+      network: features?.network ?? health?.network ?? nodeInfo?.network ?? 'unknown',
+      height,
+      tip_hash: health?.tip_hash ?? tipHeader?.hash ?? nodeInfo?.tip_hash ?? '',
+      genesis_hash: features?.genesis_hash ?? nodeInfo?.genesis_hash ?? '',
+      block_reward: Number(
+        features?.block_reward ?? nodeInfo?.block_reward ?? Number(BLOCK_REWARD_GRAINS)
+      ),
+      dust_floor: Number(features?.dust_floor ?? nodeInfo?.dust_floor ?? 5_000),
+      coinbase_maturity: Number(features?.coinbase_maturity ?? nodeInfo?.coinbase_maturity ?? 24),
+      min_relay_fee_per_byte: Number(features?.min_relay_fee_per_byte ?? 1),
+      next_target_bits: nodeInfo?.next_target_bits ?? tipBitsHex,
+      mempool_len: Number(health?.mempool_txs ?? nodeInfo?.mempool_len ?? 0),
+      mempool_bytes: Number(nodeInfo?.mempool_bytes ?? histogramBytes ?? 0),
+      txindex: true,
+      dsproof_count: dsproofs.length,
+      dsproofs,
+      fee_estimates: feeEstimates,
+      connected_peers: nodeInfo?.connected_peers ?? null,
+      utxo_count: nodeInfo?.utxo_count ?? null,
+      pruned_below_height: Number(nodeInfo?.pruned_below_height ?? 0),
+      ban_count: Number(nodeInfo?.ban_count ?? 0),
+      clock_skew_warnings: Number(nodeInfo?.clock_skew_warnings ?? 0),
+      data_source: nodeInfo ? 'scruple-electrum+node-rpc' : 'scruple-electrum',
+      electrum: {
+        server_version: features?.server_version ?? 'scruple-electrum',
+        protocol: features?.protocol_max ?? '1.0',
+        status: health?.status ?? 'ok',
+        synced: Boolean(health?.synced),
+        indexed_height: height,
+        node_height: Number(health?.node_height ?? height),
+        ws_connections: Number(health?.ws_connections ?? 0),
+        dsproof_count: dsproofs.length
+      }
+    };
+  });
 }
 
 export async function getMempool() {
-  return cached('mempool', 1_500, () => rpc('mempool'));
+  return cached('mempool', 2_500, async () => {
+    if (!isElectrumEnabled()) {
+      return rpc('mempool');
+    }
+
+    const [health, mpMeta, nodeMempool] = await Promise.all([
+      getElectrumHealthCached(),
+      getElectrumMempoolMeta(),
+      hasNodeRpcConfig() ? rpc('mempool').catch(() => null) : Promise.resolve(null)
+    ]);
+
+    const { histogram, feeEstimates, dsproofs, histogramBytes } = mpMeta;
+
+    return {
+      count: Number(nodeMempool?.count ?? health?.mempool_txs ?? 0),
+      bytes: Number(nodeMempool?.bytes ?? histogramBytes ?? 0),
+      txs: Array.isArray(nodeMempool?.txs) ? nodeMempool.txs : [],
+      tx_list_available: Boolean(nodeMempool),
+      fee_histogram: histogram,
+      fee_estimates: feeEstimates,
+      dsproofs,
+      data_source: nodeMempool ? 'scruple-electrum+node-rpc' : 'scruple-electrum'
+    };
+  });
 }
 
 async function getBlockRaw({ height, hash, verbose = false }) {
@@ -301,13 +481,14 @@ async function getBlockRaw({ height, hash, verbose = false }) {
   if (hash) params.hash = String(hash).toLowerCase();
   if (verbose) params.verbose = true;
   const key = `block:${params.height ?? params.hash}:${verbose ? 'verbose' : 'raw'}`;
-  return cached(key, 3_000, () => rpc('get_block', params));
+  return cached(key, 15_000, () => rpc('get_block', params));
 }
 
 /**
- * Fetch a contiguous header window. Uses the native `get_headers` RPC when the
- * node supports it, and falls back to individual `get_block` calls for older
- * node builds that predate the explorer RPCs.
+ * Fetch a contiguous header window.
+ * Uses `scruple-electrum` (`blockchain.block.headers`) when configured, enriching
+ * optional per-block `tx_count`/`bytes` metadata from local node RPC if available.
+ * Otherwise uses the node's native `get_headers` RPC with `get_block` fallback.
  */
 export async function getHeadersRange({ fromHeight, count = 100 } = {}) {
   const safeCount = clampCount(count, 100, 1, 2000);
@@ -316,6 +497,63 @@ export async function getHeadersRange({ fromHeight, count = 100 } = {}) {
     params.from_height = Math.max(0, Math.trunc(Number(fromHeight)));
   }
   const key = `headers:${params.from_height ?? 'tip'}:${safeCount}`;
+
+  if (isElectrumEnabled()) {
+    return cached(key, 2_000, async () => {
+      const info = await getInfo();
+      const tip = Number(info.height);
+      const start =
+        params.from_height !== undefined
+          ? Math.min(Math.max(0, params.from_height), tip)
+          : Math.max(0, tip - safeCount + 1);
+      const requestCount = Math.min(safeCount, Math.max(0, tip - start + 1));
+      if (requestCount <= 0) {
+        return {
+          tip_height: tip,
+          headers: [],
+          source: 'electrum:blockchain.block.headers'
+        };
+      }
+
+      const [electrumRes, nodeHeadersRes] = await Promise.all([
+        electrumCall('blockchain.block.headers', [start, requestCount]),
+        hasNodeRpcConfig()
+          ? rpc('get_headers', { from_height: start, count: requestCount }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+
+      const nodeMetaByHeight = new Map();
+      if (Array.isArray(nodeHeadersRes?.headers)) {
+        for (const nh of nodeHeadersRes.headers) {
+          if (nh && Number.isFinite(Number(nh.height))) {
+            nodeMetaByHeight.set(Number(nh.height), nh);
+          }
+        }
+      }
+
+      const rawHeaders = Array.isArray(electrumRes?.headers) ? electrumRes.headers : [];
+      const headers = rawHeaders.map((h) => {
+        const normalized = normalizeElectrumHeader(h);
+        const nodeMeta = nodeMetaByHeight.get(normalized.height);
+        if (nodeMeta) {
+          if (nodeMeta.tx_count !== undefined && nodeMeta.tx_count !== null) {
+            normalized.tx_count = Number(nodeMeta.tx_count);
+          }
+          if (nodeMeta.bytes !== undefined && nodeMeta.bytes !== null) {
+            normalized.bytes = Number(nodeMeta.bytes);
+          }
+        }
+        return normalized;
+      });
+
+      return {
+        tip_height: tip,
+        headers,
+        source: 'electrum:blockchain.block.headers'
+      };
+    });
+  }
+
   try {
     const result = await cached(key, 2_000, () => rpc('get_headers', params));
     return {
@@ -406,6 +644,39 @@ function normalizeTx(tx, blockMeta = {}) {
   };
 }
 
+/** Resolve a block hash against recent headers from `scruple-electrum` (Electrum-only fallback). */
+async function findElectrumHeaderByHash(hash) {
+  const info = await getInfo();
+  const tip = Number(info.height);
+  const count = Math.min(2000, tip + 1);
+  if (count <= 0) return null;
+  const start = Math.max(0, tip - count + 1);
+  const res = await electrumCall('blockchain.block.headers', [start, count]);
+  const headers = Array.isArray(res?.headers) ? res.headers : [];
+  const match = headers.find((h) => String(h?.hash ?? '').toLowerCase() === hash);
+  return match ?? null;
+}
+
+function headerOnlyBlockFromElectrum(header) {
+  const normalized = normalizeElectrumHeader(header);
+  return {
+    height: normalized.height,
+    hash: normalized.hash,
+    prev_hash: normalized.prev_hash,
+    merkle_root: normalized.merkle_root,
+    timestamp: normalized.timestamp,
+    target_bits: normalized.target_bits,
+    nonce: normalized.nonce,
+    tx_count: normalized.tx_count ?? 0,
+    bytes: normalized.bytes ?? 85,
+    raw_header_hex: normalized.raw_header_hex,
+    txids: [],
+    txs: [],
+    header_only: true,
+    data_source: 'scruple-electrum'
+  };
+}
+
 /** Fetch a block with decoded transactions when the node supports verbose mode. */
 export async function getBlockDetail(identifier) {
   const raw = String(identifier ?? '').trim();
@@ -420,17 +691,82 @@ export async function getBlockDetail(identifier) {
 
   let block;
   let info;
-  try {
-    [block, info] = await Promise.all([
-      getBlockRaw({ ...params, verbose: true }),
-      getInfo()
-    ]);
-  } catch (error) {
-    const mapped = toExplorerError(error);
-    if (/not found|pruned/i.test(mapped.message)) {
-      throw new ExplorerError(mapped.message, 'notfound', 404);
+  if (isElectrumEnabled()) {
+    try {
+      info = await getInfo();
+      if (params.height !== undefined) {
+        const [electrumHeaderRes, nodeBlockRes] = await Promise.allSettled([
+          getElectrumHeader(params.height),
+          hasNodeRpcConfig()
+            ? getBlockRaw({ height: params.height, verbose: true })
+            : Promise.resolve(null)
+        ]);
+
+        const electrumHeader =
+          electrumHeaderRes.status === 'fulfilled' ? electrumHeaderRes.value : null;
+        const nodeBlock =
+          nodeBlockRes.status === 'fulfilled' ? nodeBlockRes.value : null;
+
+        if (nodeBlock) {
+          block = {
+            ...nodeBlock,
+            raw_header_hex: electrumHeader?.hex ?? null,
+            header_only: false,
+            data_source: electrumHeader ? 'scruple-electrum+node-rpc' : 'node-rpc'
+          };
+        } else if (electrumHeader) {
+          block = headerOnlyBlockFromElectrum(electrumHeader);
+        } else {
+          const reason = electrumHeaderRes.status === 'rejected'
+            ? electrumHeaderRes.reason
+            : nodeBlockRes.status === 'rejected'
+              ? nodeBlockRes.reason
+              : new ExplorerError(`Block #${params.height} not found.`, 'notfound', 404);
+          throw reason;
+        }
+      } else {
+        // Lookup by 64-hex block hash
+        if (hasNodeRpcConfig()) {
+          const nodeBlock = await getBlockRaw({ hash: params.hash, verbose: true });
+          const electrumHeader = await getElectrumHeader(nodeBlock.height).catch(() => null);
+          block = {
+            ...nodeBlock,
+            raw_header_hex: electrumHeader?.hex ?? null,
+            header_only: false,
+            data_source: electrumHeader ? 'scruple-electrum+node-rpc' : 'node-rpc'
+          };
+        } else {
+          const electrumHeader = await findElectrumHeaderByHash(params.hash);
+          if (!electrumHeader) {
+            throw new ExplorerError(
+              `Block ${params.hash} not found in recent Electrum headers.`,
+              'notfound',
+              404
+            );
+          }
+          block = headerOnlyBlockFromElectrum(electrumHeader);
+        }
+      }
+    } catch (error) {
+      const mapped = toExplorerError(error);
+      if (mapped.code === 'notfound' || /not found|pruned/i.test(mapped.message)) {
+        throw new ExplorerError(mapped.message, 'notfound', 404);
+      }
+      throw mapped;
     }
-    throw mapped;
+  } else {
+    try {
+      [block, info] = await Promise.all([
+        getBlockRaw({ ...params, verbose: true }),
+        getInfo()
+      ]);
+    } catch (error) {
+      const mapped = toExplorerError(error);
+      if (/not found|pruned/i.test(mapped.message)) {
+        throw new ExplorerError(mapped.message, 'notfound', 404);
+      }
+      throw mapped;
+    }
   }
 
   const height = Number(block.height);
@@ -610,7 +946,7 @@ async function fallbackTxLookup(txid) {
   );
 }
 
-/** Fetch a transaction, falling back to a block scan for nodes without --txindex. */
+/** Fetch a transaction via `scruple-electrum` (with SPV dual-root Merkle proof) or node RPC. */
 export async function getTxDetail(txid) {
   const raw = String(txid ?? '').trim().toLowerCase();
   if (!isHex64(raw)) {
@@ -618,16 +954,45 @@ export async function getTxDetail(txid) {
   }
 
   let tx;
-  try {
-    tx = await cached(`tx:${raw}`, 2_000, () => rpc('get_tx', { txid: raw }));
-  } catch (error) {
-    if (
-      isUnknownMethod(error) ||
-      /--txindex|transaction not found|not found in mempool/i.test(error?.message ?? '')
-    ) {
-      tx = await fallbackTxLookup(raw);
-    } else {
-      throw toExplorerError(error);
+  if (isElectrumEnabled()) {
+    tx = await cached(`tx:${raw}`, 2_000, async () => {
+      const [txRes, merkleRes] = await electrumBatchSettled([
+        { method: 'blockchain.transaction.get', params: [raw, true] },
+        { method: 'blockchain.transaction.get_merkle', params: [raw] }
+      ]);
+
+      if (txRes.status === 'rejected') {
+        const mapped = toExplorerError(txRes.reason);
+        if (mapped.code === 'notfound' || /not found/i.test(mapped.message)) {
+          throw new ExplorerError(`Transaction ${raw} was not found.`, 'notfound', 404);
+        }
+        throw mapped;
+      }
+
+      const rawTx = txRes.value;
+      const merkle = merkleRes?.status === 'fulfilled' ? merkleRes.value : null;
+      return {
+        ...rawTx,
+        raw_hex: rawTx?.hex ?? rawTx?.raw_hex ?? null,
+        double_spend_detected: Boolean(rawTx?.double_spend_detected),
+        merkle,
+        summary_only: false,
+        lookup: 'electrum',
+        data_source: 'scruple-electrum'
+      };
+    });
+  } else {
+    try {
+      tx = await cached(`tx:${raw}`, 2_000, () => rpc('get_tx', { txid: raw }));
+    } catch (error) {
+      if (
+        isUnknownMethod(error) ||
+        /--txindex|transaction not found|not found in mempool/i.test(error?.message ?? '')
+      ) {
+        tx = await fallbackTxLookup(raw);
+      } else {
+        throw toExplorerError(error);
+      }
     }
   }
 
@@ -637,7 +1002,9 @@ export async function getTxDetail(txid) {
     timestamp: tx.timestamp ?? null,
     confirmations: tx.confirmations ?? 0,
     status: tx.status ?? (tx.block_height == null ? 'mempool' : 'confirmed'),
-    raw_hex: tx.raw_hex ?? null
+    raw_hex: tx.raw_hex ?? tx.hex ?? null,
+    double_spend_detected: Boolean(tx.double_spend_detected),
+    merkle: tx.merkle ?? null
   });
   const inputTotal = normalized.input_total;
   const outputTotal = normalized.output_total;
@@ -645,7 +1012,8 @@ export async function getTxDetail(txid) {
     tx: {
       ...normalized,
       summary_only: Boolean(tx.summary_only),
-      lookup: tx.lookup ?? 'get_tx'
+      lookup: tx.lookup ?? 'get_tx',
+      data_source: tx.data_source ?? 'node-rpc'
     },
     inputTotal,
     outputTotal,
@@ -661,9 +1029,13 @@ export async function getAddressDetail(address) {
   }
 
   let activeNetwork = null;
+  let activeTip = null;
   try {
     const info = await getInfo();
     activeNetwork = normalizeNetwork(info?.network);
+    if (Number.isFinite(Number(info?.height))) {
+      activeTip = Number(info.height);
+    }
   } catch (error) {
     // Let the RPC calls below surface connectivity/config errors if needed,
     // except when we need activeNetwork to guard a cross-network Bech32m lookup.
@@ -687,6 +1059,156 @@ export async function getAddressDetail(address) {
 
   const key = `address:${parsed.address}`;
   return cached(key, 10_000, async () => {
+    if (isElectrumEnabled()) {
+      const [balanceRes, utxosRes, historyRes, mempoolRes] = await electrumBatchSettled([
+        { method: 'blockchain.address.get_balance', params: [parsed.hash] },
+        { method: 'blockchain.address.listunspent', params: [parsed.hash] },
+        { method: 'blockchain.address.get_history', params: [parsed.hash, 0, 200] },
+        { method: 'blockchain.address.get_mempool', params: [parsed.hash] }
+      ]);
+
+      if (balanceRes.status === 'rejected') throw toExplorerError(balanceRes.reason);
+      if (utxosRes.status === 'rejected') throw toExplorerError(utxosRes.reason);
+      if (historyRes.status === 'rejected') throw toExplorerError(historyRes.reason);
+
+      const balance = balanceRes.value ?? {};
+      const rawUtxos = Array.isArray(utxosRes.value) ? utxosRes.value : [];
+      const historyPage = historyRes.value ?? { items: [], total: 0, has_more: false };
+      const rawHistoryItems = Array.isArray(historyPage.items) ? historyPage.items : [];
+      const mempoolItems =
+        mempoolRes?.status === 'fulfilled' && Array.isArray(mempoolRes.value)
+          ? mempoolRes.value
+          : [];
+
+      const mempoolByTxid = new Map();
+      for (const mp of mempoolItems) {
+        if (mp?.tx_hash) mempoolByTxid.set(mp.tx_hash, mp);
+      }
+
+      // For any unconfirmed mempool txs touching this address, fetch verbose details in a single
+      // batch so pending outputs and spending_txid annotations on UTXOs are exact.
+      const pendingTxDetails = new Map();
+      if (mempoolItems.length > 0) {
+        const mpBatch = await electrumBatchSettled(
+          mempoolItems.slice(0, 25).map((mp) => ({
+            method: 'blockchain.transaction.get',
+            params: [mp.tx_hash, true]
+          }))
+        );
+        for (let i = 0; i < mpBatch.length; i += 1) {
+          if (mpBatch[i]?.status === 'fulfilled' && mpBatch[i].value?.txid) {
+            pendingTxDetails.set(mpBatch[i].value.txid, mpBatch[i].value);
+          }
+        }
+      }
+
+      const utxos = rawUtxos.map((entry) => ({
+        outpoint: {
+          height: Number(entry.height),
+          tx_index: Number(entry.tx_index),
+          out_index: Number(entry.out_index)
+        },
+        txid: String(entry.tx_hash ?? ''),
+        amount: Number(entry.value ?? 0),
+        addr_version: Number(entry.addr_version ?? parsed.version),
+        addr_hash: parsed.hash,
+        coinbase: Boolean(entry.is_coinbase),
+        mature: Boolean(entry.mature),
+        spent_in_mempool: Boolean(entry.spent_in_mempool)
+      }));
+
+      const history = rawHistoryItems.map((item) => {
+        const isPending = Number(item.height) < 0;
+        const height = isPending ? null : Number(item.height);
+        const confirmations =
+          !isPending && activeTip !== null && activeTip >= height ? activeTip - height + 1 : isPending ? 0 : 1;
+        const mpMeta = isPending ? mempoolByTxid.get(item.tx_hash) : null;
+        const mpDetail = isPending ? pendingTxDetails.get(item.tx_hash) : null;
+
+        /** @type {Record<string, any>} */
+        const entry = {
+          txid: String(item.tx_hash ?? ''),
+          block_height: height,
+          tx_index: item.tx_index ?? null,
+          timestamp: item.timestamp ?? null,
+          confirmations,
+          fee: item.fee ?? mpMeta?.fee ?? null,
+          bytes: mpMeta?.bytes ?? mpDetail?.bytes ?? null,
+          fee_per_byte: mpMeta?.fee_per_byte ?? mpDetail?.fee_per_byte ?? null,
+          double_spend_detected: Boolean(
+            mpMeta?.double_spend_detected || mpDetail?.double_spend_detected
+          ),
+          coinbase: Boolean(item.is_coinbase),
+          amount: Number(item.net_delta ?? 0)
+        };
+
+        if (mpDetail) {
+          entry.wallet_inputs = (mpDetail.inputs ?? [])
+            .filter((inp) => String(inp?.addr_hash ?? '').toLowerCase() === parsed.hash)
+            .map((inp) => ({
+              addr_hash: parsed.hash,
+              amount: inp.amount,
+              outpoint: {
+                height: inp.height,
+                tx_index: inp.tx_index,
+                out_index: inp.out_index
+              }
+            }));
+          entry.wallet_outputs = (mpDetail.outputs ?? [])
+            .filter((out) => String(out?.addr_hash ?? '').toLowerCase() === parsed.hash)
+            .map((out) => ({
+              addr_hash: parsed.hash,
+              amount: out.amount,
+              out_index: out.index
+            }));
+          entry.external_outputs = (mpDetail.outputs ?? [])
+            .filter((out) => String(out?.addr_hash ?? '').toLowerCase() !== parsed.hash)
+            .map((out) => ({
+              addr_hash: out.addr_hash,
+              amount: out.amount,
+              out_index: out.index
+            }));
+        }
+
+        return entry;
+      });
+
+      const summary = summarizeAddressActivity({ utxos, history });
+
+      // Use authoritative balance figures returned directly by `blockchain.address.get_balance`.
+      const confirmedMature = BigInt(balance.confirmed_mature ?? summary.balance ?? 0);
+      const confirmedImmature = BigInt(balance.confirmed_immature ?? summary.immature ?? 0);
+      const confirmedTotal = BigInt(
+        balance.confirmed ?? confirmedMature + confirmedImmature
+      );
+      const unconfirmedDelta = BigInt(balance.unconfirmed ?? summary.pendingBalance ?? 0);
+      const rawProjected = confirmedTotal + unconfirmedDelta;
+      const projected = rawProjected < 0n ? 0n : rawProjected;
+
+      return {
+        address: parsed.address,
+        format: parsed.format,
+        network: effectiveNetwork,
+        bech32m,
+        legacy,
+        prefix: parsed.prefix,
+        version: parsed.version,
+        hash: parsed.hash,
+        ...summary,
+        balance: confirmedMature.toString(),
+        immature: confirmedImmature.toString(),
+        totalBalance: confirmedTotal.toString(),
+        pendingBalance: unconfirmedDelta.toString(),
+        projectedBalance: projected.toString(),
+        txCount: Number(historyPage.total ?? summary.txCount),
+        historyHasMore: Boolean(historyPage.has_more),
+        doubleSpendDetected: mempoolItems.some((m) => Boolean(m?.double_spend_detected)),
+        historyUnavailable: false,
+        dataSource: 'scruple-electrum',
+        config: publicConfig()
+      };
+    }
+
     const [historyResult, utxoResult] = await Promise.allSettled([
       rpc('address_history', { addr_hashes: [parsed.hash], include_mempool: true }),
       rpc('utxos', { addr_hashes: [parsed.hash] })
@@ -730,6 +1252,7 @@ export async function getAddressDetail(address) {
       hash: parsed.hash,
       ...summary,
       historyUnavailable,
+      dataSource: 'node-rpc',
       config: publicConfig()
     };
   });
@@ -788,18 +1311,20 @@ export async function search(query) {
 
   if (isHex64(raw)) {
     const hash = raw.toLowerCase();
-    try {
-      const block = await getBlockRaw({ hash, verbose: false });
-      return {
-        type: 'block',
-        href: `/block/${block.hash}`,
-        label: `Block #${block.height}`,
-        message: `Block ${block.height}`
-      };
-    } catch (error) {
-      const mapped = toExplorerError(error);
-      if (!/not found/i.test(mapped.message)) throw mapped;
-      // Not a block hash; try the transaction lookup below.
+    if (!isElectrumEnabled() || hasNodeRpcConfig()) {
+      try {
+        const block = await getBlockRaw({ hash, verbose: false });
+        return {
+          type: 'block',
+          href: `/block/${block.hash}`,
+          label: `Block #${block.height}`,
+          message: `Block ${block.height}`
+        };
+      } catch (error) {
+        const mapped = toExplorerError(error);
+        if (!/not found/i.test(mapped.message) && mapped.code !== 'config') throw mapped;
+        // Not a block hash; try the transaction lookup below.
+      }
     }
     try {
       const result = await getTxDetail(hash);
@@ -812,7 +1337,22 @@ export async function search(query) {
     } catch (error) {
       const mapped = toExplorerError(error);
       if (mapped.code !== 'notfound' && !/not found/i.test(mapped.message)) throw mapped;
-      // Fall through to the friendly message.
+      // Fall through to Electrum recent header scan or friendly message.
+    }
+    if (isElectrumEnabled() && !hasNodeRpcConfig()) {
+      try {
+        const header = await findElectrumHeaderByHash(hash);
+        if (header) {
+          return {
+            type: 'block',
+            href: `/block/${header.height}`,
+            label: `Block #${header.height}`,
+            message: `Block ${header.height}`
+          };
+        }
+      } catch {
+        // Ignore header scan error and fall through.
+      }
     }
     return {
       type: null,
@@ -881,6 +1421,8 @@ export async function getDashboard() {
     stats,
     mempoolStats: mpStats,
     fees: feeStats(mempool.txs ?? []),
+    feeEstimates: mempool.fee_estimates ?? info.fee_estimates ?? null,
+    dsproofs: mempool.dsproofs ?? info.dsproofs ?? [],
     supply: supply === null ? null : supply.toString(),
     emitted: emitted === null ? null : emitted.toString(),
     annualEmission: ANNUAL_EMISSION_XSL,

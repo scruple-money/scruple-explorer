@@ -10,23 +10,43 @@ export class RpcConfigError extends Error {
 }
 
 /**
- * Resolve the explorer's node connection settings from the server environment.
+ * Resolve the explorer's Electrum & node connection settings from the server environment.
  * The RPC cookie is never returned to the browser; only `publicConfig()` is.
  */
 export function getConfig() {
-  const rpcUrl = (env.SCRUPLE_RPC_URL || 'http://127.0.0.1:18332').replace(/\/+$/, '');
+  const electrumUrl = (env.SCRUPLE_ELECTRUM_URL || '').trim().replace(/\/+$/, '') || null;
+  const rawRpcUrl = (env.SCRUPLE_RPC_URL || '').trim().replace(/\/+$/, '');
+  const rpcUrl = rawRpcUrl || (electrumUrl ? null : 'http://127.0.0.1:18332');
   const timeoutMs = Number(env.SCRUPLE_RPC_TIMEOUT_MS || 15_000);
+  const rawElectrumTimeout = Number(env.SCRUPLE_ELECTRUM_TIMEOUT_MS || timeoutMs);
   const cookie = (env.SCRUPLE_COOKIE || '').trim() || null;
   let cookieFile = (env.SCRUPLE_COOKIE_FILE || '').trim() || null;
   if (!cookieFile && env.SCRUPLE_DATA_DIR) {
     cookieFile = path.join(env.SCRUPLE_DATA_DIR, '.cookie');
   }
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15_000;
   return {
+    electrumUrl,
+    electrumTimeoutMs:
+      Number.isFinite(rawElectrumTimeout) && rawElectrumTimeout > 0
+        ? rawElectrumTimeout
+        : safeTimeout,
     rpcUrl,
-    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15_000,
+    timeoutMs: safeTimeout,
     cookie,
     cookieFile
   };
+}
+
+/** True when a `scruple-electrum` server URL is configured. */
+export function isElectrumEnabled() {
+  return Boolean(getConfig().electrumUrl);
+}
+
+/** True when local node JSON-RPC URL + cookie credentials are configured. */
+export function hasNodeRpcConfig() {
+  const config = getConfig();
+  return Boolean(config.rpcUrl && (config.cookie || config.cookieFile));
 }
 
 /** Canonical public origin used for Open Graph, canonical links, and sitemaps. */
@@ -64,7 +84,15 @@ export function getAnalyticsConfig() {
 /** Safe configuration summary for pages and APIs. */
 export function publicConfig() {
   const config = getConfig();
+  const hasNodeRpc = Boolean(config.rpcUrl && (config.cookie || config.cookieFile));
+  const backend = config.electrumUrl
+    ? hasNodeRpc
+      ? 'electrum+rpc'
+      : 'electrum'
+    : 'rpc';
   return {
+    backend,
+    electrumUrl: config.electrumUrl,
     rpcUrl: config.rpcUrl,
     cookieSource: config.cookie
       ? 'SCRUPLE_COOKIE'

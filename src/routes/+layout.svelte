@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import '../app.css';
   import Header from '$lib/components/Header.svelte';
   import Footer from '$lib/components/Footer.svelte';
@@ -10,7 +10,11 @@
   let { data, children } = $props();
 
   $effect(() => {
-    live.seed(data.info, data.offline);
+    const info = data.info;
+    const offline = data.offline;
+    untrack(() => {
+      live.seed(info, offline);
+    });
   });
 
   onMount(() => {

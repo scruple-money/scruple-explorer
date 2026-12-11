@@ -27,6 +27,12 @@ export function isUnknownMethod(error) {
  */
 export async function rpc(method, params = {}) {
   const config = getConfig();
+  if (!config.rpcUrl) {
+    throw new RpcError(
+      'No local node RPC URL configured (running in Electrum-only mode).',
+      'config'
+    );
+  }
   let cookie;
   try {
     cookie = await readCookie();

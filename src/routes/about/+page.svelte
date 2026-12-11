@@ -34,12 +34,19 @@
       </div>
       <div class="panel-body">
         <dl class="kv-grid">
-          <div class="kv wide"><dt>RPC endpoint</dt><dd>{config.rpcUrl}</dd></div>
+          <div class="kv"><dt>Backend mode</dt><dd>{config.backend ?? 'rpc'}</dd></div>
+          <div class="kv"><dt>Electrum server</dt><dd>{config.electrumUrl ?? 'disabled'}</dd></div>
+          {#if info?.electrum}
+            <div class="kv"><dt>Electrum version</dt><dd>{info.electrum.server_version} (v{info.electrum.protocol})</dd></div>
+            <div class="kv"><dt>Electrum sync</dt><dd>{info.electrum.synced ? 'synced' : info.electrum.status} ({formatCount(info.electrum.indexed_height)}/{formatCount(info.electrum.node_height)})</dd></div>
+          {/if}
+          <div class="kv wide"><dt>RPC endpoint</dt><dd>{config.rpcUrl ?? 'disabled (Electrum-only)'}</dd></div>
           <div class="kv"><dt>Cookie source</dt><dd>{config.cookieSource}</dd></div>
           <div class="kv"><dt>Network</dt><dd>{info?.network ?? '—'}</dd></div>
           <div class="kv"><dt>Height</dt><dd>{info ? formatCount(info.height) : '—'}</dd></div>
-          <div class="kv"><dt>Tx index</dt><dd>{info?.txindex ? 'enabled' : 'disabled'}</dd></div>
-          <div class="kv"><dt>Peers</dt><dd>{info ? formatCount(info.connected_peers) : '—'}</dd></div>
+          <div class="kv"><dt>Tx index</dt><dd>{info?.txindex ? (info?.electrum ? 'enabled (Electrum)' : 'enabled') : 'disabled'}</dd></div>
+          <div class="kv"><dt>Peers</dt><dd>{info && info.connected_peers != null ? formatCount(info.connected_peers) : '—'}</dd></div>
+          <div class="kv"><dt>Active DSProofs</dt><dd>{info ? formatCount(info.dsproof_count ?? 0) : '—'}</dd></div>
           <div class="kv wide"><dt>Tip hash</dt><dd>{#if info}<HashLink value={info.tip_hash} kind="block" full />{:else}—{/if}</dd></div>
         </dl>
         {#if data.error}
@@ -89,7 +96,8 @@
       <p class="small mt-2">
         Then configure the explorer's <code>.env</code>:
       </p>
-      <pre class="code mt-2">SCRUPLE_RPC_URL=http://127.0.0.1:18332
+      <pre class="code mt-2">SCRUPLE_ELECTRUM_URL=http://127.0.0.1:50001
+SCRUPLE_RPC_URL=http://127.0.0.1:18332
 SCRUPLE_COOKIE_FILE=../scruple/mainnet-data/.cookie
 
 npm install

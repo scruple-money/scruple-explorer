@@ -439,6 +439,16 @@
             >Next →</button>
           </div>
         {/if}
+      {:else if block.header_only}
+        <div class="box">
+          <div class="empty-state">
+            <strong>Header-only view (Electrum-only mode)</strong>
+            <p>
+              Block header verified via <code>scruple-electrum</code>. Configure
+              <code>SCRUPLE_RPC_URL</code> alongside <code>SCRUPLE_ELECTRUM_URL</code> to inspect full decoded block bodies.
+            </p>
+          </div>
+        </div>
       {:else}
         <div class="box">
           <div class="table-wrap">

@@ -45,6 +45,8 @@
   let stats = $derived(dashboard?.stats ?? null);
   let mempoolStats = $derived(dashboard?.mempoolStats ?? null);
   let fees = $derived(dashboard?.fees ?? null);
+  let feeEstimates = $derived(dashboard?.feeEstimates ?? info?.fee_estimates ?? null);
+  let dsproofs = $derived(dashboard?.dsproofs ?? info?.dsproofs ?? []);
   let errors = $derived(dashboard?.errors ?? []);
   let supply = $derived(dashboard?.supply ?? null);
   let chain = $derived(dashboard?.chain ?? null);
@@ -227,6 +229,16 @@
       <span>height {info ? formatCount(info.height) : '—'}</span>
       <span class="sep">·</span>
       <span>mempool {formatCount(mempoolStats?.count ?? 0)} tx</span>
+      {#if info?.electrum}
+        <span class="sep">·</span>
+        <span title={`Backed by ${info.electrum.server_version} (protocol ${info.electrum.protocol})`}>
+          {info.data_source === 'scruple-electrum+node-rpc' ? 'scruple-electrum + node RPC' : 'scruple-electrum'}
+        </span>
+      {/if}
+      {#if dsproofs.length > 0}
+        <span class="sep">·</span>
+        <span class="badge red">{formatCount(dsproofs.length)} DSProof{dsproofs.length === 1 ? '' : 's'}</span>
+      {/if}
       <span class="sep">·</span>
       <span>synced {secondsAgo}s ago</span>
     </div>
@@ -259,6 +271,24 @@
                 <span class="fee-label">High Priority</span>
                 <span class="fee-value">{formatFeeNumber(fees.high)} <small>gr/B</small></span>
                 <span class="fee-note">90th percentile</span>
+              </div>
+            </div>
+          {:else if feeEstimates}
+            <div class="fee-grid">
+              <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.slow)}`}>
+                <span class="fee-label">Low Priority</span>
+                <span class="fee-value">{formatFeeNumber(feeEstimates.slow)} <small>gr/B</small></span>
+                <span class="fee-note">6 blocks · electrum</span>
+              </div>
+              <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.medium)}`}>
+                <span class="fee-label">Medium Priority</span>
+                <span class="fee-value">{formatFeeNumber(feeEstimates.medium)} <small>gr/B</small></span>
+                <span class="fee-note">3 blocks · electrum</span>
+              </div>
+              <div class="fee-cell" style={`--fee-color: ${feeTextColor(feeEstimates.fast)}`}>
+                <span class="fee-label">High Priority</span>
+                <span class="fee-value">{formatFeeNumber(feeEstimates.fast)} <small>gr/B</small></span>
+                <span class="fee-note">next block · electrum</span>
               </div>
             </div>
           {:else}

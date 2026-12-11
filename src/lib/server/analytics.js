@@ -14,7 +14,12 @@ import {
   parseAddress,
   percentile
 } from '$lib/format.js';
-import { getAnalyticsConfig, publicConfig } from './config.js';
+import {
+  getAnalyticsConfig,
+  hasNodeRpcConfig,
+  isElectrumEnabled,
+  publicConfig
+} from './config.js';
 import { getHeadersRange, getInfo, getMempool, toExplorerError } from './explorer.js';
 import { geolocateIps } from './geo.js';
 import { crawlNetwork } from './p2p.js';
@@ -519,6 +524,12 @@ async function syncRichList(state, info) {
   const rl = state.richList;
 
   return runSingleFlight(state, 'richListInFlight', async () => {
+    if (isElectrumEnabled() && !hasNodeRpcConfig()) {
+      rl.verboseUnsupported = true;
+      invalidateLedgerCaches(state);
+      return;
+    }
+
     unwindRichListForReorg(state, tip);
 
     if (rl.syncedHeight >= tip) {
@@ -683,8 +694,9 @@ function getCachedMiningAnalytics(state, info, range, latestHashrate) {
 }
 
 function summarizeHeader(header) {
-  const txCount = Math.max(0, Number(header.tx_count) || 0);
-  const coinbaseOnly = txCount <= 1;
+  const hasTxCount = header.tx_count !== null && header.tx_count !== undefined;
+  const txCount = hasTxCount ? Math.max(0, Number(header.tx_count) || 0) : 0;
+  const coinbaseOnly = !hasTxCount || txCount <= 1;
   return {
     height: Number(header.height),
     hash: String(header.hash ?? ''),
@@ -842,18 +854,21 @@ async function syncChainIndex(state, info) {
     }
 
     // Decode fee metrics for blocks that contain user transactions (newest first).
+    const canFetchVerbose = !isElectrumEnabled() || hasNodeRpcConfig();
     const prunedBelow = Number(info?.pruned_below_height ?? 0);
     const pendingHeights = [];
-    for (let h = tip; h >= 0 && pendingHeights.length < VERBOSE_BATCH_PER_SYNC; h -= 1) {
-      const entry = state.blocks.get(h);
-      if (!entry) continue;
-      if (entry.decoded || entry.pruned) continue;
-      if (h < prunedBelow) {
-        entry.pruned = true;
-        state.blocksDirty = true;
-        continue;
+    if (canFetchVerbose) {
+      for (let h = tip; h >= 0 && pendingHeights.length < VERBOSE_BATCH_PER_SYNC; h -= 1) {
+        const entry = state.blocks.get(h);
+        if (!entry) continue;
+        if (entry.decoded || entry.pruned) continue;
+        if (h < prunedBelow) {
+          entry.pruned = true;
+          state.blocksDirty = true;
+          continue;
+        }
+        pendingHeights.push(h);
       }
-      pendingHeights.push(h);
     }
 
     if (pendingHeights.length > 0) {
@@ -892,6 +907,7 @@ function hasPendingVerbose(state, tip) {
 }
 
 async function getLocalPeersSafe() {
+  if (isElectrumEnabled() && !hasNodeRpcConfig()) return [];
   try {
     const res = await rpc('peers');
     return Array.isArray(res) ? res : [];
@@ -1019,6 +1035,32 @@ function ensureBackgroundSampler() {
   }
 }
 
+/** Wait up to `ms` for `promise` to settle without rejecting or blocking navigation indefinitely. */
+function awaitBounded(promise, ms) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, ms);
+    timer.unref?.();
+    Promise.resolve(promise)
+      .then((value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(() => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
+
 /**
  * Fetch the full analytics payload for `/analytics` and `/api/analytics`.
  */
@@ -1034,10 +1076,35 @@ export async function getAnalytics({ range = 'all', refresh = false } = {}) {
   const state = await getChainState(info);
   ensureBackgroundSampler();
 
+  const chainAndRichList = syncChainIndex(state, info).then(() => {
+    const tip = Math.max(0, Number(info?.height ?? 0));
+    const behind = tip - state.richList.syncedHeight;
+    if (!refresh && state.richList.syncedHeight > 0 && behind > 8) {
+      // Already have a rich-list snapshot; catch up in background instead of stalling navigation.
+      syncRichList(state, info).catch(() => {});
+      return;
+    }
+    return refresh
+      ? syncRichList(state, info)
+      : awaitBounded(syncRichList(state, info), 800);
+  });
+
+  // Never block page navigation waiting on external P2P crawl / DNS / GeoIP timeouts.
+  // When a cached crawl already exists and the user did not force-refresh, serve stale-while-revalidate.
+  let nodesTask;
+  if (refresh) {
+    nodesTask = awaitBounded(refreshNodes(state, info, { force: true }), 6_000);
+  } else if (state.lastCrawl) {
+    refreshNodes(state, info, { force: false }).catch(() => {});
+    nodesTask = Promise.resolve(state.lastCrawl);
+  } else {
+    nodesTask = awaitBounded(refreshNodes(state, info, { force: false }), 1_000);
+  }
+
   const [mempool] = await Promise.all([
     getMempool().catch(() => ({ count: 0, bytes: 0, txs: [] })),
-    syncChainIndex(state, info).then(() => syncRichList(state, info)),
-    refreshNodes(state, info, { force: Boolean(refresh) })
+    chainAndRichList,
+    nodesTask
   ]);
 
   const allBlocks = Array.from(state.blocks.values());
@@ -1087,7 +1154,15 @@ export async function getNodesAnalytics({ refresh = false } = {}) {
   }
   const state = await getChainState(info);
   ensureBackgroundSampler();
-  const nodes = await refreshNodes(state, info, { force: Boolean(refresh) });
+  let nodes;
+  if (refresh) {
+    nodes = (await awaitBounded(refreshNodes(state, info, { force: true }), 6_000)) ?? state.lastCrawl;
+  } else if (state.lastCrawl) {
+    refreshNodes(state, info, { force: false }).catch(() => {});
+    nodes = state.lastCrawl;
+  } else {
+    nodes = (await awaitBounded(refreshNodes(state, info, { force: false }), 1_000)) ?? state.lastCrawl;
+  }
   return {
     generatedAt: Math.floor(Date.now() / 1000),
     network: info.network,

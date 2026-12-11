@@ -55,7 +55,8 @@ function freePort() {
   });
 }
 
-const rpcUrl = process.env.SCRUPLE_RPC_URL || 'http://127.0.0.1:18332';
+const electrumUrl = (process.env.SCRUPLE_ELECTRUM_URL || '').trim();
+const rpcUrl = process.env.SCRUPLE_RPC_URL || (electrumUrl ? '' : 'http://127.0.0.1:18332');
 const explicitCookie = (process.env.SCRUPLE_COOKIE || '').trim();
 let cookieFile = (process.env.SCRUPLE_COOKIE_FILE || '').trim();
 if (!cookieFile && process.env.SCRUPLE_DATA_DIR) {
@@ -72,7 +73,10 @@ if (!cookie && resolvedCookieFile) {
   assert(fs.existsSync(resolvedCookieFile), `RPC cookie file not found: ${resolvedCookieFile}`);
   cookie = fs.readFileSync(resolvedCookieFile, 'utf8').trim();
 }
-assert(cookie, 'No RPC cookie configured. Set SCRUPLE_COOKIE or SCRUPLE_COOKIE_FILE.');
+assert(
+  cookie || electrumUrl,
+  'No backend configured. Set SCRUPLE_ELECTRUM_URL or SCRUPLE_COOKIE / SCRUPLE_COOKIE_FILE.'
+);
 
 assert(
   fs.existsSync(path.join(root, 'build', 'index.js')),
@@ -90,10 +94,11 @@ async function startServer() {
     NODE_ENV: 'production',
     HOST: '127.0.0.1',
     PORT: String(port),
-    ORIGIN: origin,
-    SCRUPLE_RPC_URL: rpcUrl,
-    SCRUPLE_COOKIE: cookie
+    ORIGIN: origin
   };
+  if (electrumUrl) env.SCRUPLE_ELECTRUM_URL = electrumUrl;
+  if (rpcUrl) env.SCRUPLE_RPC_URL = rpcUrl;
+  if (cookie) env.SCRUPLE_COOKIE = cookie;
   if (resolvedCookieFile) env.SCRUPLE_COOKIE_FILE = resolvedCookieFile;
 
   child = spawn(process.execPath, ['build/index.js'], {
@@ -159,6 +164,7 @@ function assertIncludes(text, needles, label) {
 }
 
 function assertNoCookie(text, label) {
+  if (!cookie) return;
   assert(!text.includes(cookie), `${label} leaked the RPC cookie into the response`);
 }
 

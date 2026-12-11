@@ -243,6 +243,12 @@
         {#if address.format === 'bech32m'}
           <span class="badge">Bech32m</span>
         {/if}
+        {#if address.dataSource === 'scruple-electrum'}
+          <span class="badge green" title="Served in O(log N) from scruple-electrum index">Electrum index</span>
+        {/if}
+        {#if address.doubleSpendDetected}
+          <span class="val-pill sm red">Double-spend detected</span>
+        {/if}
         {#if pendingEntries.length > 0}
           <span class="val-pill sm gold">{pendingEntries.length} pending</span>
         {/if}
@@ -606,9 +612,18 @@
     </div>
 
     <div class="note mt-2">
-      Address history is replayed by the node on demand; it is not a persistent per-address
-      index. On pruned nodes, history below the prune height may be missing even though the
-      active UTXO set is complete. This view updates automatically on new blocks and mempool activity.
+      {#if address.dataSource === 'scruple-electrum'}
+        Address balance, UTXOs, and transaction history are served from the persistent
+        <code>scruple-electrum</code> index (O(log N) lookup).
+        {#if address.historyHasMore}
+          Showing the most recent {formatCount(history.length)} of {formatCount(address.txCount)} transactions.
+        {/if}
+        This view updates automatically on new blocks and mempool activity.
+      {:else}
+        Address history is replayed by the node on demand; it is not a persistent per-address
+        index. On pruned nodes, history below the prune height may be missing even though the
+        active UTXO set is complete. This view updates automatically on new blocks and mempool activity.
+      {/if}
     </div>
   {:else}
     <div class="empty-state"><strong>No address data</strong><p>The node returned no address record.</p></div>
