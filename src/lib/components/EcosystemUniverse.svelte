@@ -1586,26 +1586,39 @@
     }
   }
 
-  @media (max-width: 720px) {
+  /* Mobile: hide floating HUD cards completely so users get an unobstructed 3D viewport */
+  @media (max-width: 820px) {
     .universe-stage {
-      height: 78vh;
-      min-height: 540px;
+      height: calc(100dvh - var(--header-h));
+      min-height: 480px;
     }
 
-    .hud-kpis {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .hud-top,
+    .hud-legend,
+    .hud-bottom {
+      display: none;
     }
 
-    .scrubber-hint {
+    .label-chip {
+      padding: 0.16rem 0.42rem;
+      font-size: 0.62rem;
+    }
+
+    .label-chip.is-primary {
+      padding: 0.2rem 0.5rem;
+      font-size: 0.66rem;
+    }
+
+    .label-chip .chip-sub {
       display: none;
     }
 
     .inspector {
       top: auto;
-      left: 0.75rem;
-      right: 0.75rem;
-      bottom: 6.4rem;
-      max-height: 46vh;
+      left: 0.65rem;
+      right: 0.65rem;
+      bottom: 0.65rem;
+      max-height: 44vh;
       width: auto;
     }
   }

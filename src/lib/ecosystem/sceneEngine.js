@@ -302,8 +302,14 @@ export class EcosystemSceneEngine {
     this.scene.background = new THREE.Color('#090b15');
     this.scene.fog = new THREE.FogExp2('#090b15', 0.0082);
 
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 260);
-    this.camera.position.copy(CAMERA_PRESETS.overview.position);
+    const isPortrait = width / height < 0.85;
+    this.camera = new THREE.PerspectiveCamera(isPortrait ? 56 : 46, width / height, 0.1, 260);
+    if (isPortrait) {
+      // Pull back and center between L1 and the Vault Bank so the full ecosystem fits cleanly in portrait
+      this.camera.position.set(7.5, 22.5, 58.0);
+    } else {
+      this.camera.position.copy(CAMERA_PRESETS.overview.position);
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -329,7 +335,11 @@ export class EcosystemSceneEngine {
     this.scene.add(ambient, keyLight, bankLight, forgeLight, fillLight);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.copy(CAMERA_PRESETS.overview.target);
+    if (isPortrait) {
+      this.controls.target.set(6.5, -0.5, 0.5);
+    } else {
+      this.controls.target.copy(CAMERA_PRESETS.overview.target);
+    }
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
     this.controls.minDistance = 6.5;
@@ -1433,6 +1443,13 @@ export class EcosystemSceneEngine {
   focusPreset(presetKey) {
     const preset = CAMERA_PRESETS[presetKey];
     if (!preset) return;
+    const w = this.container.clientWidth || 960;
+    const h = this.container.clientHeight || 640;
+    const isPortrait = w / h < 0.85;
+    if (isPortrait && presetKey === 'overview') {
+      this.#animateCameraTo(new THREE.Vector3(7.5, 22.5, 58.0), new THREE.Vector3(6.5, -0.5, 0.5), 850);
+      return;
+    }
     this.#animateCameraTo(preset.position, preset.target, 850);
   }
 
@@ -1503,6 +1520,7 @@ export class EcosystemSceneEngine {
       if (this.disposed) return;
       const w = Math.max(320, this.container.clientWidth || 960);
       const h = Math.max(320, this.container.clientHeight || 640);
+      this.camera.fov = w / h < 0.85 ? 56 : 46;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
@@ -1605,12 +1623,15 @@ export class EcosystemSceneEngine {
       const y = (-temp.y * 0.5 + 0.5) * height;
       if (x < -80 || x > width + 80 || y < -40 || y > height + 40) continue;
 
+      const isPortrait = width / height < 0.85;
       const isActive = entry.id === this.selectedId || entry.id === this.hoveredId;
-      const showByDist =
-        isActive ||
-        entry.labelPriority === 0 ||
-        (entry.labelPriority === 1 && dist < 46) ||
-        (entry.labelPriority === 2 && dist < 26);
+      // On narrow mobile screens, keep labels minimal (only core landmarks + tapped object)
+      const showByDist = isPortrait
+        ? isActive || entry.labelPriority === 0 || (entry.labelPriority === 1 && dist < 34)
+        : isActive ||
+          entry.labelPriority === 0 ||
+          (entry.labelPriority === 1 && dist < 46) ||
+          (entry.labelPriority === 2 && dist < 26);
 
       if (!showByDist) continue;
 
