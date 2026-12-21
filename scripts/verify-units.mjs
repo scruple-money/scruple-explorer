@@ -52,6 +52,13 @@ import {
   normalizeAddressHistoryEntry,
   summarizeAddressActivity
 } from '../src/lib/address.js';
+import {
+  computeGrowthState,
+  ECOSYSTEM_APPS,
+  ECOSYSTEM_WALLETS,
+  FALLBACK_MINT,
+  LIVE_TIMELINE_PROGRESS
+} from '../src/lib/ecosystem/catalog.js';
 
 let checks = 0;
 
@@ -848,6 +855,47 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
   eq(outgoingSummary.pendingBalance, '-200000000', 'pending outgoing delta is negative');
   eq(outgoingSummary.projectedBalance, '100000000', 'projected balance reflects pending spend');
   eq(normalizeAddressHistoryEntry(outgoingSummary.history[0]).direction, 'sent', 'pending net-negative stays sent');
+}
+
+// 3D Ecosystem catalog & growth timeline math
+{
+  const dualWallets = ECOSYSTEM_WALLETS.filter((w) => w.rail === 'dual');
+  const ecashWallets = ECOSYSTEM_WALLETS.filter((w) => w.rail === 'ecash');
+  const chainWallets = ECOSYSTEM_WALLETS.filter((w) => w.rail === 'chain');
+  ok(dualWallets.length >= 2, 'dual-rail wallets present');
+  ok(ecashWallets.length >= 1, 'ecash-only wallets present');
+  ok(chainWallets.length >= 3, 'chain-only wallets present');
+  ok(
+    dualWallets.every((w) => w.connectsTo.includes('blockchain') && w.connectsTo.includes('mint-primary')),
+    'dual-rail wallets connect to both L1 and L2'
+  );
+  ok(
+    ecashWallets.every((w) => w.connectsTo.includes('mint-primary') && !w.connectsTo.includes('blockchain')),
+    'ecash-only wallets connect exclusively to L2 mint'
+  );
+  ok(
+    chainWallets.every((w) => !w.connectsTo.includes('mint-primary')),
+    'chain-only wallets do not connect to L2 mint'
+  );
+  eq(FALLBACK_MINT.guardians.length, 5, 'primary mainnet mint has 5 guardians');
+  eq(FALLBACK_MINT.threshold, 4, 'primary mainnet mint uses 4-of-5 BFT threshold');
+  ok(ECOSYSTEM_APPS.length >= 5, 'orbiting ecosystem apps defined');
+
+  const mockEco = {
+    nodes: { summary: { totalKnown: 85, reachableCount: 21, countryCount: 9 } },
+    chain: { tipHeight: 4801 },
+    mining: { networkHashrateHps: 21_000_000 }
+  };
+  const atGenesis = computeGrowthState(mockEco, 0.0);
+  const atLive = computeGrowthState(mockEco, LIVE_TIMELINE_PROGRESS);
+  const atFuture = computeGrowthState(mockEco, 1.0);
+  ok(atGenesis.nodeCount < atLive.nodeCount, 'node count grows from genesis to live');
+  ok(atLive.nodeCount < atFuture.nodeCount, 'node count grows from live to future');
+  ok(atGenesis.blockchainRadius < atLive.blockchainRadius, 'L1 sphere expands with nodes');
+  ok(atLive.blockchainRadius < atFuture.blockchainRadius, 'L1 sphere continues expanding in future projection');
+  eq(atLive.isLive, true, 'LIVE_TIMELINE_PROGRESS reports live state');
+  eq(atLive.activeMintCount, 1, 'live state has 1 active mainnet mint');
+  ok(atFuture.activeMintCount > 1, 'future scale projects multi-mint L2');
 }
 
 console.log(`unit verification passed (${checks} assertions)`);

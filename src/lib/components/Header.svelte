@@ -15,6 +15,7 @@
     { href: '/blocks', label: 'Blocks', icon: 'blocks' },
     { href: '/mempool', label: 'Mempool', icon: 'mempool' },
     { href: '/analytics', label: 'Analytics', icon: 'analytics' },
+    { href: '/ecosystem', label: '3D Ecosystem', icon: 'ecosystem' },
     { href: '/about', label: 'About', icon: 'info' },
     { href: 'https://docs.scruple.money', label: 'Documentation', icon: 'docs', external: true },
     { href: 'https://scruple.money', label: 'Website', icon: 'globe', external: true }
@@ -105,6 +106,13 @@
               <circle cx="10.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
               <circle cx="13.5" cy="13.5" r="1.2" fill="currentColor" stroke="none" />
               <circle cx="18" cy="8" r="1.2" fill="currentColor" stroke="none" />
+            </svg>
+          {:else if link.icon === 'ecosystem'}
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="4.2" />
+              <ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(-24 12 12)" />
+              <circle cx="18.6" cy="8.2" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="5.8" cy="15.8" r="1.2" fill="currentColor" stroke="none" />
             </svg>
           {:else if link.icon === 'docs'}
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
