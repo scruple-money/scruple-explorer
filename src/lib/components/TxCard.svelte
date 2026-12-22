@@ -11,7 +11,8 @@
     formatDateTime,
     formatFeeNumber,
     formatGrains,
-    formatXsl
+    formatXsl,
+    shortHash
   } from '$lib/format.js';
   import { withBase } from '$lib/paths.js';
 
@@ -157,6 +158,23 @@
             {#if showDetails}
               <div class="io-details mono">
                 <span>Input #{i}</span>
+                {#if input.spending_condition}
+                  <span
+                    class="cond-pill"
+                    class:v2={input.spending_condition.version === 2}
+                  >
+                    {input.spending_condition.shortLabel}
+                  </span>
+                {:else if input.addr_version}
+                  <span class="cond-pill" class:v2={input.addr_version === 2}>
+                    xsl{input.addr_version} ({input.addr_version === 2 ? 'multisig' : 'single-key'})
+                  </span>
+                {/if}
+                {#if input.auth_index !== null && input.auth_index !== undefined}
+                  <a class="auth-ref" href={`#auth-${input.auth_index}`}>
+                    Auth #{input.auth_index}
+                  </a>
+                {/if}
                 {#if input.height !== null && input.height !== undefined}
                   <span>
                     Outpoint:
@@ -165,8 +183,19 @@
                     </a>
                   </span>
                 {/if}
+                {#if input.prev_txid}
+                  <span>
+                    Prev tx:
+                    <a href={withBase(`/tx/${input.prev_txid}`)} title={input.prev_txid}>
+                      {shortHash(input.prev_txid, 6, 6)}
+                    </a>
+                  </span>
+                {/if}
                 {#if input.amount !== null && input.amount !== undefined}
                   <span>{formatGrains(input.amount)}</span>
+                {/if}
+                {#if input.wire_bytes}
+                  <span class="dim">{input.wire_bytes} B</span>
                 {/if}
               </div>
             {/if}
@@ -227,13 +256,26 @@
             {#if showDetails}
               <div class="io-details mono">
                 <span>Output #{output.index}</span>
-                {#if output.addr_version}
-                  <span>
-                    Script: xsl{output.addr_version} ({output.addr_version === 2 ? 'multisig' : 'single-key'})
+                {#if output.spending_condition}
+                  <span
+                    class="cond-pill"
+                    class:v2={output.spending_condition.version === 2}
+                  >
+                    {output.spending_condition.shortLabel}
                   </span>
+                {:else if output.addr_version}
+                  <span class="cond-pill" class:v2={output.addr_version === 2}>
+                    xsl{output.addr_version} ({output.addr_version === 2 ? 'multisig' : 'single-key'})
+                  </span>
+                {/if}
+                {#if output.addr_hash}
+                  <span title={output.addr_hash}>Hash: {shortHash(output.addr_hash, 6, 6)}</span>
                 {/if}
                 {#if output.amount !== null && output.amount !== undefined}
                   <span>{formatGrains(output.amount)}</span>
+                {/if}
+                {#if output.wire_bytes}
+                  <span class="dim">{output.wire_bytes} B</span>
                 {/if}
               </div>
             {/if}
@@ -495,6 +537,33 @@
 
   .io-details a {
     color: var(--accent);
+  }
+
+  .cond-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.06rem 0.36rem;
+    border-radius: 3px;
+    background: rgba(0, 124, 250, 0.22);
+    color: #9ecbff;
+    font-size: 0.64rem;
+    font-weight: 500;
+  }
+
+  .cond-pill.v2 {
+    background: rgba(147, 57, 244, 0.28);
+    color: #dfc2ff;
+  }
+
+  .auth-ref {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.06rem 0.36rem;
+    border-radius: 3px;
+    background: rgba(0, 221, 255, 0.12);
+    border: 1px solid rgba(0, 221, 255, 0.25);
+    color: var(--accent);
+    font-size: 0.64rem;
   }
 
   .io-empty {

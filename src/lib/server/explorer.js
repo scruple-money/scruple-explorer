@@ -19,6 +19,7 @@ import {
   workToHex
 } from '$lib/format.js';
 import { summarizeAddressActivity } from '$lib/address.js';
+import { decodeTransactionHex, extractTxHexFromBlockHex } from '$lib/tx-decode.js';
 import { hasNodeRpcConfig, isElectrumEnabled, publicConfig } from './config.js';
 import {
   electrumBatchSettled,
@@ -881,13 +882,14 @@ async function scanTxFromBlocks(txid, maxBlocks = 1000) {
     if (!Array.isArray(block.txs) || block.txs.length === 0) continue;
     const index = block.txs.findIndex((tx) => tx.txid === txid);
     if (index === -1) continue;
+    const rawHex = block.raw_hex ? extractTxHexFromBlockHex(block.raw_hex, index) : null;
     const tx = normalizeTx(block.txs[index], {
       block_height: height,
       block_hash: block.hash,
       timestamp: block.timestamp,
       confirmations: tip - height + 1,
       status: 'confirmed',
-      raw_hex: null
+      raw_hex: rawHex
     });
     return {
       ...tx,
@@ -1006,15 +1008,98 @@ export async function getTxDetail(txid) {
     double_spend_detected: Boolean(tx.double_spend_detected),
     merkle: tx.merkle ?? null
   });
+
+  // Resolve active network (cached) so decoded auth & output entries format network-scoped Bech32m.
+  let activeNetwork = null;
+  try {
+    const info = await getInfo();
+    activeNetwork = normalizeNetwork(info?.network);
+  } catch {
+    activeNetwork = null;
+  }
+
+  // Optionally resolve creating transaction IDs (`prev_txid`) for spent inputs via cached block
+  // lookups when node RPC is available. This enables direct prev-tx links and exact sighash computation.
+  let enrichedInputs = normalized.inputs;
+  if (
+    !normalized.is_coinbase &&
+    normalized.inputs.length > 0 &&
+    hasNodeRpcConfig()
+  ) {
+    const uniqueHeights = [
+      ...new Set(
+        normalized.inputs
+          .map((inp) => inp?.height)
+          .filter((h) => h !== null && h !== undefined && Number.isFinite(Number(h)))
+          .map((h) => Number(h))
+      )
+    ];
+    if (uniqueHeights.length > 0 && uniqueHeights.length <= 16) {
+      const txidsByHeight = new Map();
+      await mapLimit(uniqueHeights, 4, async (h) => {
+        try {
+          const blk = await getBlockRaw({ height: h, verbose: false });
+          if (Array.isArray(blk?.txids)) {
+            txidsByHeight.set(h, blk.txids);
+          }
+        } catch {
+          // Pruned block or transient RPC error — leave prev_txid null.
+        }
+      });
+      enrichedInputs = normalized.inputs.map((inp) => {
+        const txids = txidsByHeight.get(Number(inp?.height));
+        const txIdx = Number(inp?.tx_index);
+        const prevTxid =
+          Array.isArray(txids) && Number.isInteger(txIdx) && txIdx >= 0 && txIdx < txids.length
+            ? txids[txIdx]
+            : null;
+        return prevTxid ? { ...inp, prev_txid: prevTxid } : inp;
+      });
+    }
+  }
+
+  // Decode canonical wire structure, spending conditions, SQIsign keys & signatures, and sighash.
+  const decodedTx = normalized.raw_hex
+    ? decodeTransactionHex(normalized.raw_hex, {
+        network: activeNetwork,
+        resolvedInputs: enrichedInputs,
+        expectedTxid: normalized.txid,
+        expectedWtxid: normalized.wtxid
+      })
+    : null;
+
+  const finalInputs = enrichedInputs.map((inp, idx) => {
+    const wireInput = decodedTx?.inputs?.[idx] ?? null;
+    return {
+      ...inp,
+      auth_index: wireInput?.authIndex ?? null,
+      spending_condition: wireInput?.spendingCondition ?? null,
+      wire_bytes: wireInput?.wireBytes ?? null
+    };
+  });
+
+  const finalOutputs = normalized.outputs.map((out, idx) => {
+    const wireOutput = decodedTx?.outputs?.[idx] ?? null;
+    return {
+      ...out,
+      spending_condition: wireOutput?.spendingCondition ?? null,
+      wire_bytes: wireOutput?.wireBytes ?? null
+    };
+  });
+
   const inputTotal = normalized.input_total;
   const outputTotal = normalized.output_total;
   return {
     tx: {
       ...normalized,
+      wtxid: normalized.wtxid ?? decodedTx?.wtxid ?? null,
+      inputs: finalInputs,
+      outputs: finalOutputs,
       summary_only: Boolean(tx.summary_only),
       lookup: tx.lookup ?? 'get_tx',
       data_source: tx.data_source ?? 'node-rpc'
     },
+    decodedTx,
     inputTotal,
     outputTotal,
     config: publicConfig()

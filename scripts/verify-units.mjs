@@ -59,6 +59,17 @@ import {
   FALLBACK_MINT,
   LIVE_TIMELINE_PROGRESS
 } from '../src/lib/ecosystem/catalog.js';
+import { blake3DomainHex, blake3Hex, bytesToHex } from '../src/lib/blake3.js';
+import {
+  computeSighashHex,
+  decodeTransactionHex,
+  deriveV1AddrHash,
+  deriveV2AddrHash,
+  encodeVarint,
+  extractTxHexFromBlockHex,
+  PK_LEN,
+  SIG_LEN
+} from '../src/lib/tx-decode.js';
 
 let checks = 0;
 
@@ -896,6 +907,226 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
   eq(atLive.isLive, true, 'LIVE_TIMELINE_PROGRESS reports live state');
   eq(atLive.activeMintCount, 1, 'live state has 1 active mainnet mint');
   ok(atFuture.activeMintCount > 1, 'future scale projects multi-mint L2');
+}
+
+// Pure-JS BLAKE3-256 (official test vectors across chunk boundaries)
+{
+  function patternBytes(len) {
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = i % 251;
+    return out;
+  }
+
+  eq(
+    blake3Hex(new Uint8Array(0)),
+    'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262',
+    'blake3 empty vector'
+  );
+  eq(
+    blake3Hex('abc'),
+    '6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85',
+    'blake3 "abc" vector'
+  );
+  eq(
+    blake3Hex(patternBytes(1024)),
+    '42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7',
+    'blake3 1024 B (1 chunk) vector'
+  );
+  eq(
+    blake3Hex(patternBytes(1025)),
+    'd00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444',
+    'blake3 1025 B (2 chunks) vector'
+  );
+  eq(
+    blake3Hex(patternBytes(2048)),
+    'e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a',
+    'blake3 2048 B (2 chunks) vector'
+  );
+  eq(
+    blake3Hex(patternBytes(2049)),
+    '5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030',
+    'blake3 2049 B (3 chunks) vector'
+  );
+  eq(
+    blake3Hex(patternBytes(4097)),
+    '9b4052b38f1c5fc8b1f9ff7ac7b27cd242487b3d890d15c96a1c25b8aa0fb995',
+    'blake3 4097 B (5 chunks) vector'
+  );
+  eq(
+    blake3Hex(patternBytes(10000)),
+    '5f81f9e4ab67627b6b036d5d4e3bc40d9d3daa6fcc2b6dd07ab2bbf0a877da54',
+    'blake3 10000 B (10 chunks) vector'
+  );
+  // Multi-part domain-separated hashing matches concatenated input
+  const sample = patternBytes(83);
+  const combined = new Uint8Array(15 + 83);
+  combined.set(new TextEncoder().encode('scruple-addr-v1'), 0);
+  combined.set(sample, 15);
+  eq(
+    blake3DomainHex('scruple-addr-v1', sample),
+    blake3Hex(combined),
+    'blake3DomainHex matches concatenated bytes'
+  );
+}
+
+// Canonical Scruple transaction wire decoder (coinbase, deduplicated v1 spend, v2 2-of-3 multisig)
+{
+  function concatBytes(...chunks) {
+    const total = chunks.reduce((sum, c) => sum + c.length, 0);
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    return out;
+  }
+
+  // 1. Coinbase transaction (height 42, 1 v1 output of 1 XSL)
+  const cbHash = new Uint8Array(32).fill(0x11);
+  const cbBytes = concatBytes(
+    Uint8Array.from([1]), // coinbase flag
+    encodeVarint(42),
+    encodeVarint(1), // 1 output
+    Uint8Array.from([1]), // v1
+    cbHash,
+    encodeVarint(100_000_000)
+  );
+  const cbHex = bytesToHex(cbBytes);
+  const cbDecoded = decodeTransactionHex(cbHex, { network: 'mainnet' });
+  ok(cbDecoded !== null, 'decode coinbase tx');
+  eq(cbDecoded.isCoinbase, true, 'coinbase flag decoded');
+  eq(cbDecoded.coinbaseHeight, 42, 'coinbase height decoded');
+  eq(cbDecoded.inputs.length, 0, 'coinbase has 0 inputs');
+  eq(cbDecoded.auth.length, 0, 'coinbase has 0 auth');
+  eq(cbDecoded.outputs.length, 1, 'coinbase has 1 output');
+  eq(cbDecoded.outputs[0].spendingCondition.code, 'P2SQI-v1', 'coinbase v1 spending condition');
+  eq(cbDecoded.anatomy.authBytes, 0, 'coinbase auth bytes is 0');
+  eq(cbDecoded.anatomy.bodyBytes, cbBytes.length, 'coinbase body bytes matches total');
+  eq(cbDecoded.txid, blake3DomainHex('scruple-txid-v1', cbBytes), 'coinbase txid');
+  eq(cbDecoded.wtxid, blake3DomainHex('scruple-wtxid-v1', cbBytes), 'coinbase wtxid');
+
+  // 2. Single-Key spend with 2 inputs from the SAME address (auth deduplication!)
+  const pk1 = new Uint8Array(PK_LEN).fill(0x21);
+  pk1[PK_LEN - 1] = 0x05; // hint_pk = 5 (hint_a = 1, hint_p = 2)
+  const sig1 = new Uint8Array(SIG_LEN).fill(0x33);
+  sig1[82] = 0x07; // m00 odd -> pivot = m00, mVarLabel = m10
+  sig1[173] = 0x0a; // bits = 0b1010 -> m00=0, m01=1, m10=0, m11=1
+  sig1[174] = 0x04; // hint_aux
+  sig1[175] = 0x06; // hint_chall
+
+  const addrHash1 = deriveV1AddrHash(pk1);
+  const outHashA = new Uint8Array(32).fill(0x44);
+  const outHashB = new Uint8Array(32).fill(0x55);
+
+  const spendBody = concatBytes(
+    Uint8Array.from([0]), // spend flag
+    encodeVarint(2), // 2 inputs
+    encodeVarint(10), encodeVarint(0), encodeVarint(0),
+    encodeVarint(12), encodeVarint(1), encodeVarint(0),
+    encodeVarint(2), // 2 outputs (sorted ascending)
+    Uint8Array.from([1]), outHashA, encodeVarint(150_000_000),
+    Uint8Array.from([2]), outHashB, encodeVarint(49_999_000)
+  );
+  const spendAuth = concatBytes(
+    encodeVarint(1), // 1 deduplicated auth entry
+    Uint8Array.from([1]), // tag 1 SingleSig
+    pk1,
+    sig1
+  );
+  const spendBytes = concatBytes(spendBody, spendAuth);
+  const spendHex = bytesToHex(spendBytes);
+
+  const prevTxA = 'aa'.repeat(32);
+  const prevTxB = 'bb'.repeat(32);
+  const resolvedInputs = [
+    { height: 10, tx_index: 0, out_index: 0, prev_txid: prevTxA, addr_version: 1, addr_hash: addrHash1, amount: 100_000_000 },
+    { height: 12, tx_index: 1, out_index: 0, prev_txid: prevTxB, addr_version: 1, addr_hash: addrHash1, amount: 100_000_000 }
+  ];
+  const spendDecoded = decodeTransactionHex(spendHex, {
+    network: 'mainnet',
+    resolvedInputs
+  });
+  ok(spendDecoded !== null, 'decode deduplicated v1 spend tx');
+  eq(spendDecoded.isCoinbase, false, 'spend flag is not coinbase');
+  eq(spendDecoded.inputs.length, 2, 'spend has 2 inputs');
+  eq(spendDecoded.outputs.length, 2, 'spend has 2 outputs');
+  eq(spendDecoded.auth.length, 1, 'spend has 1 deduplicated auth');
+  eq(spendDecoded.auth[0].wireBytes, 260, 'SingleSig auth is exactly 260 B');
+  eq(spendDecoded.auth[0].addr_hash, addrHash1, 'derived v1 addr_hash matches');
+  eq(spendDecoded.auth[0].authorizedInputIndices.length, 2, 'single auth covers both inputs');
+  eq(spendDecoded.anatomy.dedupEliminatedAuths, 1, 'dedup eliminated 1 duplicate auth');
+  eq(spendDecoded.anatomy.dedupSavedBytes, 260, 'dedup saved 260 B');
+  eq(spendDecoded.auth[0].pubkey.hintPk, 5, 'SQIsign pubkey hint_pk parsed');
+  eq(spendDecoded.auth[0].pubkey.hintA, 1, 'SQIsign pubkey hint_a parsed');
+  eq(spendDecoded.auth[0].pubkey.hintP, 2, 'SQIsign pubkey hint_p parsed');
+  eq(spendDecoded.auth[0].signature.pivot, 'm00', 'SQIsign compressed sig odd pivot detected');
+  eq(spendDecoded.auth[0].signature.mVarLabel, 'm10', 'SQIsign compressed sig m_var label');
+  eq(spendDecoded.auth[0].signature.bitsFlags.m01, 1, 'SQIsign compressed sig bit flag m01');
+  eq(spendDecoded.auth[0].signature.hintAux, 4, 'SQIsign compressed sig hint_aux');
+  eq(spendDecoded.auth[0].signature.hintChall, 6, 'SQIsign compressed sig hint_chall');
+  eq(spendDecoded.outputs[1].spendingCondition.code, 'P2MS-SQI-v2', 'output #1 is v2 multisig condition');
+  ok(spendDecoded.sighash !== null && spendDecoded.sighash.length === 64, 'sighash computed when prev_txid present');
+  eq(spendDecoded.sighash, computeSighashHex(spendDecoded.txid, resolvedInputs), 'sighash matches helper');
+  eq(spendDecoded.checks.inputsCanonicalSorted, true, 'inputs canonically sorted');
+  eq(spendDecoded.checks.outputsCanonicalSorted, true, 'outputs canonically sorted');
+  eq(spendDecoded.checks.authCanonicalSorted, true, 'auth canonically sorted');
+  eq(spendDecoded.checks.authMatchesInputs, true, 'auth matches spent UTXOs 1-to-1');
+
+  // 3. Native 2-of-3 Multisig transaction (tag 2, 4 + 3*83 + 2*177 = 607 B)
+  const msPk0 = new Uint8Array(PK_LEN).fill(0x10);
+  const msPk1 = new Uint8Array(PK_LEN).fill(0x20);
+  const msPk2 = new Uint8Array(PK_LEN).fill(0x30);
+  const msSig0 = new Uint8Array(SIG_LEN).fill(0xaa);
+  const msSig2 = new Uint8Array(SIG_LEN).fill(0xbb);
+  const msAddrHash = deriveV2AddrHash(2, [msPk0, msPk1, msPk2]);
+
+  const msBytes = concatBytes(
+    Uint8Array.from([0]), // spend flag
+    encodeVarint(1), // 1 input
+    encodeVarint(50), encodeVarint(2), encodeVarint(1),
+    encodeVarint(1), // 1 output
+    Uint8Array.from([1]), outHashA, encodeVarint(99_999_000),
+    encodeVarint(1), // 1 multisig auth
+    Uint8Array.from([2, 2, 3]), // tag=2, threshold=2, n=3
+    msPk0, msPk1, msPk2,
+    Uint8Array.from([2]), // m=2 sigs
+    Uint8Array.from([0]), msSig0, // signer #0
+    Uint8Array.from([2]), msSig2 // signer #2
+  );
+  const msDecoded = decodeTransactionHex(bytesToHex(msBytes), {
+    network: 'mainnet',
+    resolvedInputs: [
+      { height: 50, tx_index: 2, out_index: 1, addr_version: 2, addr_hash: msAddrHash, amount: 100_000_000 }
+    ]
+  });
+  ok(msDecoded !== null, 'decode 2-of-3 multisig tx');
+  eq(msDecoded.auth[0].kind, 'multisig', 'multisig auth kind');
+  eq(msDecoded.auth[0].wireBytes, 607, '2-of-3 multisig auth is exactly 607 B');
+  eq(msDecoded.auth[0].addr_hash, msAddrHash, 'derived v2 multisig addr_hash matches');
+  ok(msDecoded.auth[0].address.startsWith('xsl1z'), 'multisig bech32m address starts with xsl1z');
+  eq(msDecoded.auth[0].multisig.threshold, 2, 'multisig threshold 2');
+  eq(msDecoded.auth[0].multisig.keyCount, 3, 'multisig keyCount 3');
+  eq(msDecoded.auth[0].multisig.cosigners[0].signed, true, 'cosigner #0 signed');
+  eq(msDecoded.auth[0].multisig.cosigners[1].signed, false, 'cosigner #1 did not sign');
+  eq(msDecoded.auth[0].multisig.cosigners[2].signed, true, 'cosigner #2 signed');
+  eq(msDecoded.auth[0].multisig.signatures[1].signerIndex, 2, 'second sig belongs to signer #2');
+  eq(msDecoded.inputs[0].spendingCondition.shortLabel, 'v2 2-of-3 Multisig', 'input carries resolved M-of-N label');
+  eq(msDecoded.checks.multisigOrderingValid, true, 'multisig pubkeys & signer indices canonical');
+  eq(msDecoded.checks.authMatchesInputs, true, 'multisig auth matches spent v2 UTXO');
+
+  // 4. Extract individual tx hex from raw serialized block (85 B header + 2 txs)
+  const fakeHeader = new Uint8Array(85).fill(0x01);
+  const fakeBlock = concatBytes(fakeHeader, encodeVarint(2), cbBytes, spendBytes);
+  const fakeBlockHex = bytesToHex(fakeBlock);
+  eq(extractTxHexFromBlockHex(fakeBlockHex, 0), cbHex, 'extract tx #0 (coinbase) from block hex');
+  eq(extractTxHexFromBlockHex(fakeBlockHex, 1), spendHex, 'extract tx #1 (spend) from block hex');
+  eq(extractTxHexFromBlockHex(fakeBlockHex, 2), null, 'out-of-range block tx index returns null');
+
+  // 5. Reject malformed / trailing-byte / non-canonical varint hex
+  eq(decodeTransactionHex(cbHex + '00'), null, 'trailing byte rejected');
+  eq(decodeTransactionHex('018000'), null, 'non-canonical varint rejected');
+  eq(decodeTransactionHex('not-hex'), null, 'non-hex rejected');
 }
 
 console.log(`unit verification passed (${checks} assertions)`);

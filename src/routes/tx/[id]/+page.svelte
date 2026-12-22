@@ -7,8 +7,10 @@
   import HashLink from '$lib/components/HashLink.svelte';
   import SeoHead from '$lib/components/SeoHead.svelte';
   import TxCard from '$lib/components/TxCard.svelte';
+  import TxInternals from '$lib/components/TxInternals.svelte';
   import { live } from '$lib/live.svelte.js';
   import { classifyPoolPayoutTx } from '$lib/analytics.js';
+  import { decodeTransactionHex } from '$lib/tx-decode.js';
   import {
     feeTextColor,
     formatBytes,
@@ -26,7 +28,7 @@
   let error = $state(untrack(() => data.error));
   let code = $state(untrack(() => data.code));
   let refreshing = $state(false);
-  let showDetails = $state(false);
+  let showDetails = $state(true);
   let justConfirmed = $state(false);
 
   $effect(() => {
@@ -37,6 +39,16 @@
   });
 
   let tx = $derived(detail?.tx ?? null);
+  let decodedTx = $derived.by(() => {
+    if (detail?.decodedTx) return detail.decodedTx;
+    if (!tx?.raw_hex) return null;
+    return decodeTransactionHex(tx.raw_hex, {
+      network: live.info?.network ?? null,
+      resolvedInputs: tx.inputs ?? [],
+      expectedTxid: tx.txid,
+      expectedWtxid: tx.wtxid
+    });
+  });
   let status = $derived(tx?.status ?? 'unknown');
   let confirmed = $derived(status === 'confirmed');
   let mempool = $derived(status === 'mempool');
@@ -262,8 +274,23 @@
           </div>
           <div class="mp-row">
             <span class="mp-label">Size</span>
-            <span class="mp-value">{formatBytes(tx.bytes)}</span>
+            <span class="mp-value">
+              <span>{formatBytes(tx.bytes)}</span>
+              {#if decodedTx?.anatomy}
+                <span class="muted tiny">
+                  ({formatCount(decodedTx.anatomy.bodyBytes)} B body + {formatCount(decodedTx.anatomy.authBytes)} B auth)
+                </span>
+              {/if}
+            </span>
           </div>
+          {#if tx.wtxid || decodedTx?.wtxid}
+            <div class="mp-row">
+              <span class="mp-label">Witness ID (wtxid)</span>
+              <span class="mp-value">
+                <HashLink value={tx.wtxid ?? decodedTx?.wtxid} head={10} tail={10} />
+              </span>
+            </div>
+          {/if}
         </div>
 
         <div class="mp-detail-col">
@@ -306,6 +333,28 @@
             <span class="mp-label">Output total</span>
             <span class="mp-value">
               <strong class="ink-strong"><Amount grains={detail?.outputTotal} /></strong>
+            </span>
+          </div>
+          <div class="mp-row">
+            <span class="mp-label">Authorization</span>
+            <span class="mp-value">
+              {#if tx.is_coinbase}
+                <span class="muted">Block PoW (flag 0x01)</span>
+              {:else if decodedTx}
+                <span>
+                  {formatCount(decodedTx.auth.length)} auth · {formatCount(decodedTx.anatomy.totalSignatures)} SQIsign sig{decodedTx.anatomy.totalSignatures === 1 ? '' : 's'}
+                </span>
+                {#if decodedTx.anatomy.hasMultisigAuth}
+                  <span class="badge purple-badge">Multisig</span>
+                {/if}
+                {#if tx.tx_index !== null && tx.tx_index !== undefined}
+                  <span class="muted tiny">(tx #{tx.tx_index})</span>
+                {/if}
+              {:else if tx.tx_index !== null && tx.tx_index !== undefined}
+                <span>Block tx #{tx.tx_index}</span>
+              {:else}
+                <span class="muted">SQIsign L1</span>
+              {/if}
             </span>
           </div>
         </div>
@@ -426,7 +475,9 @@
       </details>
     {/if}
 
-    {#if tx.raw_hex}
+    {#if decodedTx}
+      <TxInternals decoded={decodedTx} rawHex={tx.raw_hex} />
+    {:else if tx.raw_hex}
       <details class="raw mt-3">
         <summary>Raw transaction hex · {formatBytes(tx.bytes)}</summary>
         <div class="raw-body">
