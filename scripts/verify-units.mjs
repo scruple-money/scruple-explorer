@@ -55,6 +55,7 @@ import {
 import {
   computeGrowthState,
   ECOSYSTEM_APPS,
+  ECOSYSTEM_HARDWARE,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   LIVE_TIMELINE_PROGRESS
@@ -891,6 +892,21 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
   eq(FALLBACK_MINT.guardians.length, 5, 'primary mainnet mint has 5 guardians');
   eq(FALLBACK_MINT.threshold, 4, 'primary mainnet mint uses 4-of-5 BFT threshold');
   ok(ECOSYSTEM_APPS.length >= 5, 'orbiting ecosystem apps defined');
+  ok(
+    ECOSYSTEM_APPS.some((a) => /^Gaming/i.test(a.category) && a.id === 'app-casino'),
+    'gaming casino app defined'
+  );
+  ok(
+    ECOSYSTEM_APPS.some((a) => /^Gaming/i.test(a.category) && a.id === 'app-satoshi-stacks'),
+    'gaming poker room app defined'
+  );
+  ok(ECOSYSTEM_APPS.some((a) => a.id === 'app-p2p-trading'), 'P2P trading post replaces legacy exchange');
+  ok(ECOSYSTEM_WALLETS.some((w) => w.id === 'scrumple' && w.rail === 'dual'), 'Scrumple dual-rail wallet defined');
+  ok(
+    ECOSYSTEM_WALLETS.some((w) => w.id === 'garner-extension' && w.connectsTo.includes('app-electuary')),
+    'Garner browser extension wallet defined'
+  );
+  ok(ECOSYSTEM_HARDWARE.some((h) => h.id === 'hw-ttgo-tdisplay'), 'TTGO T-Display hardware defined');
 
   const mockEco = {
     nodes: { summary: { totalKnown: 85, reachableCount: 21, countryCount: 9 } },

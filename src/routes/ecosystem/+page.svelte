@@ -14,6 +14,9 @@
   let mining = $derived(eco?.mining ?? {});
   let wallets = $derived(eco?.wallets ?? []);
   let apps = $derived(eco?.apps ?? []);
+  let hardware = $derived(eco?.hardware ?? []);
+  let gamingApps = $derived(apps.filter((a) => /^Gaming/i.test(a.category || '')));
+  let orbitingApps = $derived(apps.filter((a) => !/^Gaming/i.test(a.category || '')));
 
   let dualWallets = $derived(wallets.filter((w) => w.rail === 'dual'));
   let ecashWallets = $derived(wallets.filter((w) => w.rail === 'ecash'));
@@ -26,7 +29,7 @@
 
 <SeoHead
   title="3D Ecosystem Universe · Scruple Explorer"
-  description="Interactive 3D animated visualization of the Scruple (XSL) ecosystem: expanding Layer-1 blockchain node sphere, 5-guardian federated eCash mint, dual-rail and single-rail wallets, RandomX mining pools, and network growth timeline."
+  description="Interactive 3D animated visualization of the Scruple (XSL) ecosystem: expanding Layer-1 blockchain node sphere, 5-guardian federated eCash mint, dual-rail and single-rail wallets, RandomX mining pools, gaming rooms and provably fair casino, ESP32 hardware devices, and network growth timeline."
 />
 
 <section class="universe-hero" aria-label="3D Scruple Ecosystem Visualization">
@@ -182,9 +185,12 @@
                 <td>
                   <span class="pool-dot" style="background: {p.color};"></span>
                   <a href={p.website} target="_blank" rel="noopener noreferrer">{p.name}</a>
+                  {#if p.directoryOnly}
+                    <span class="badge dim" title={p.notes}>listed</span>
+                  {/if}
                 </td>
-                <td class="num mono">{formatHashrate(p.stats?.hashrate_hps)}</td>
-                <td class="num mono">{(p.stats?.network_share_pct ?? 0).toFixed(2)}%</td>
+                <td class="num mono">{p.directoryOnly ? '—' : formatHashrate(p.stats?.hashrate_hps)}</td>
+                <td class="num mono">{p.directoryOnly ? '—' : `${(p.stats?.network_share_pct ?? 0).toFixed(2)}%`}</td>
                 <td class="num mono muted">{p.fee_pct ?? 1}%</td>
                 <td class="num">
                   <button type="button" class="locate-btn" onclick={() => locateIn3D(`pool-${p.id}`)}>Fly ↑</button>
@@ -197,14 +203,71 @@
     </div>
   </div>
 
+  <!-- Gaming Rooms & Provably Fair Arcade -->
+  {#if gamingApps.length > 0}
+    <div class="atlas-block">
+      <div class="atlas-head">
+        <h3>Gaming Rooms &amp; Provably Fair Arcade</h3>
+        <span class="muted small">Nostr poker rooms, eCash casino games, and community tables</span>
+      </div>
+      <div class="grid-2">
+        {#each gamingApps as app}
+          <div class="box app-card gaming-card" style="--card-c: {app.color};">
+            <div class="app-card-head">
+              <span class="pool-dot" style="background: {app.color};"></span>
+              <strong>{app.name}</strong>
+              <span class="badge dim">{app.category}</span>
+            </div>
+            <p class="small muted">{app.description}</p>
+            <div class="app-card-actions">
+              <button type="button" class="locate-btn" onclick={() => locateIn3D(app.id)}>Locate in 3D ↑</button>
+              <a class="small" href={app.url} target="_blank" rel="noopener noreferrer">Open ↗</a>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Physical Hardware Devices -->
+  {#if hardware.length > 0}
+    <div class="atlas-block">
+      <div class="atlas-head">
+        <h3>Physical Hardware &amp; ESP32 Devices</h3>
+        <span class="muted small">Desk block clocks, node sentries, peer maps, and pay QR displays</span>
+      </div>
+      <div class="grid-2">
+        {#each hardware as hw}
+          <div class="box app-card">
+            <div class="app-card-head">
+              <span class="pool-dot" style="background: {hw.color};"></span>
+              <strong>{hw.name}</strong>
+              <span class="badge dim">{hw.category}</span>
+            </div>
+            <p class="small muted">{hw.description}</p>
+            <div class="feature-tags">
+              {#each hw.features ?? [] as feat}
+                <span class="feat-tag">{feat}</span>
+              {/each}
+            </div>
+            <div class="app-card-actions">
+              <button type="button" class="locate-btn" onclick={() => locateIn3D(hw.id)}>Locate in 3D ↑</button>
+              <a class="small" href={hw.url} target="_blank" rel="noopener noreferrer">Open ↗</a>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   <!-- Orbiting Ecosystem Apps -->
   <div class="atlas-block">
     <div class="atlas-head">
       <h3>Orbiting Ecosystem Apps &amp; Infrastructure</h3>
-      <span class="muted small">Indexing servers, explorers, community relays, exchanges, and faucets</span>
+      <span class="muted small">Indexing servers, explorers, community relays, P2P trading, faucets, and privacy tools</span>
     </div>
     <div class="grid-3">
-      {#each apps as app}
+      {#each orbitingApps as app}
         <div class="box app-card">
           <div class="app-card-head">
             <span class="pool-dot" style="background: {app.color};"></span>
@@ -428,6 +491,13 @@
     justify-content: space-between;
     margin-top: auto;
     padding-top: 0.35rem;
+  }
+
+  .gaming-card {
+    border-top: 2px solid var(--card-c, #f472b6);
+    background:
+      radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--card-c, #f472b6) 14%, transparent), transparent 55%),
+      var(--bg-box, #171c2a);
   }
 
   @media (max-width: 960px) {

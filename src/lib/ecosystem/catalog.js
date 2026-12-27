@@ -62,6 +62,20 @@ export const ECOSYSTEM_WALLETS = [
     color: '#2dd4bf',
     launchedAtProgress: 0.56
   },
+  {
+    id: 'scrumple',
+    name: 'Scrumple',
+    rail: 'dual',
+    connectsTo: ['blockchain', 'mint-primary'],
+    platform: 'Browser Extension (Chrome & Firefox)',
+    tagline: 'SQIsign WASM browser wallet with xsl2 multisig & SIP-0002 eCash',
+    description:
+      'Community browser extension wallet exposing a window.scruple provider with SQIsign Round-3 WASM signing, v2 M-of-N multisig, and SIP-0002 federated eCash support.',
+    features: ['SQIsign Round-3 WASM', 'v2 M-of-N Multisig', 'SIP-0002 eCash', 'window.scruple Provider'],
+    url: 'https://git.vanderwarker.family/stephen/scrumple',
+    color: '#38f29c',
+    launchedAtProgress: 0.62
+  },
 
   // eCash-only wallets (connected EXCLUSIVELY to the L2 eCash Mint sphere)
   {
@@ -136,6 +150,21 @@ export const ECOSYSTEM_WALLETS = [
     url: 'https://github.com/Letdown2491/garner-wallet',
     color: '#7dd3fc',
     launchedAtProgress: 0.38
+  },
+  {
+    id: 'garner-extension',
+    name: 'Garner Wallet for Browsers',
+    rail: 'chain',
+    connectsTo: ['app-electuary'],
+    viaBlockchain: true,
+    platform: 'Chrome & Firefox Extension',
+    tagline: 'Privacy-preserving browser wallet with Electuary address privacy',
+    description:
+      'Community browser extension sibling of Garner Wallet for Chrome and Firefox—servers never learn which addresses belong to you, powered by Electuary compact filtering.',
+    features: ['Chrome + Firefox', 'Client-Side Address Privacy', 'Powered by Electuary', 'Community Built'],
+    url: 'https://github.com/Letdown2491/garner-extension',
+    color: '#7dd3fc',
+    launchedAtProgress: 0.44
   }
 ];
 
@@ -147,7 +176,7 @@ export const ECOSYSTEM_APPS = [
     connectsTo: ['blockchain'],
     tagline: 'Private Electrum-style indexing server for mobile & light apps',
     description:
-      'Rust & Kotlin light-client indexing stack that serves chain data without ever learning which addresses a wallet is watching. Powers Garner Wallet.',
+      'Rust, Kotlin & JavaScript light-client indexing stack that serves chain data without ever learning which addresses a wallet is watching. Powers Garner Wallet and its browser extension.',
     url: 'https://electuary.xyz',
     color: '#38bdf8',
     orbitAngle: -2.35,
@@ -193,17 +222,17 @@ export const ECOSYSTEM_APPS = [
     launchedAtProgress: 0.52
   },
   {
-    id: 'app-scruplex',
-    name: 'Scruplex',
-    category: 'Exchange',
+    id: 'app-p2p-trading',
+    name: 'Scruple Talk P2P Trading Post',
+    category: 'Exchange / P2P',
     connectsTo: ['blockchain'],
-    tagline: 'Community exchange for trading Scruple (XSL) & Bitcoin',
+    tagline: 'Nostr-gated peer-to-peer XSL/BTC orderbook & settlement post',
     description:
-      'Peer marketplace providing liquidity and price discovery between Scruple (XSL) and Bitcoin (BTC).',
-    url: 'https://scruple.xyz',
+      'Scruple Talk community trading post with an on-site orderbook for peer-to-peer Scruple (XSL) and Bitcoin (BTC) settlement coordination.',
+    url: 'https://talk.scruple.money/c/p2p-trading',
     color: '#f59e0b',
     orbitAngle: 1.55,
-    launchedAtProgress: 0.46
+    launchedAtProgress: 0.56
   },
   {
     id: 'app-graindrop',
@@ -217,6 +246,74 @@ export const ECOSYSTEM_APPS = [
     color: '#34d399',
     orbitAngle: 2.38,
     launchedAtProgress: 0.58
+  },
+  {
+    id: 'app-pow-faucet',
+    name: 'Scruple PoW Faucet',
+    category: 'Faucet / WebAssembly',
+    connectsTo: ['blockchain'],
+    tagline: 'Browser WebAssembly RandomX PoW faucet paying xsl1p addresses',
+    description:
+      'Browser-based Proof-of-Work faucet powered by Rust + WebAssembly RandomX (scruple-pool-v1), paying grains straight to xsl1p Bech32m addresses with no install or account.',
+    url: 'https://faucet.xport.top',
+    color: '#2dd4bf',
+    orbitAngle: 2.62,
+    launchedAtProgress: 0.60
+  },
+  {
+    id: 'app-payjoin',
+    name: 'Scruple PayJoin',
+    category: 'Privacy / Payments',
+    connectsTo: ['blockchain'],
+    tagline: 'Experimental Rust two-party PayJoin prototype (local devnet)',
+    description:
+      'Experimental Rust prototype for two-party payments without a third-party coordinator or consensus changes; local devnet only and unaudited.',
+    url: 'https://github.com/jrsd86/scruple-payjoin',
+    color: '#a78bfa',
+    orbitAngle: 2.95,
+    launchedAtProgress: 0.61
+  },
+  {
+    id: 'app-satoshi-stacks',
+    name: 'Satoshi Stacks',
+    category: 'Gaming / Poker Room',
+    connectsTo: ['blockchain'],
+    tagline: 'Nostr sign-in no-limit Texas Hold’em poker room',
+    description:
+      'Online no-limit Texas Hold’em poker room with Nostr sign-in, bringing peer tables and poker rooms to the Scruple community.',
+    url: 'https://satoshistacks.com',
+    color: '#22c55e',
+    orbitAngle: 3.2,
+    launchedAtProgress: 0.55
+  },
+  {
+    id: 'app-casino',
+    name: 'Scruple Casino',
+    category: 'Gaming / eCash Casino',
+    connectsTo: ['mint-primary'],
+    tagline: 'Provably fair eCash casino — 11 games, instant STARK deposits',
+    description:
+      'Provably fair luxury casino powered by Scruple SIP-0002 eCash (scashA…) with Nostr sign-in and commit-reveal RNG: Blackjack, Roulette, Baccarat, Craps, Keno, Plinko, Mines, Dice, Limbo, Hi-Lo, Coinflip, and 3D Nostr Slots.',
+    url: 'https://casino.utxo.one',
+    color: '#f472b6',
+    orbitAngle: 3.45,
+    launchedAtProgress: 0.62
+  }
+];
+
+export const ECOSYSTEM_HARDWARE = [
+  {
+    id: 'hw-ttgo-tdisplay',
+    name: 'Scruple × TTGO T-Display',
+    category: 'Hardware / ESP32 Devices',
+    connectsTo: ['blockchain'],
+    tagline: 'ESP32 firmware suite: block clock, node sentry, peer map, pay till & block art',
+    description:
+      'Community ESP32 firmware sketches for the LILYGO TTGO T-Display: XslChime block clock, XslWatch node sentry, XslMap peer topology, XslTill ScruplePay QR display, and XslGlyph block art.',
+    features: ['XslChime Block Clock', 'XslWatch Node Sentry', 'XslMap Peer Topology', 'XslTill Pay QR', 'XslGlyph Block Art'],
+    url: 'https://git.vanderwarker.family/has/',
+    color: '#fbbf24',
+    launchedAtProgress: 0.50
   }
 ];
 
@@ -443,6 +540,28 @@ export const FALLBACK_POOLS = [
       avg_effort_pct: null
     },
     decentralization: { recommended: true, score: 87 }
+  },
+  {
+    id: 'nostrwat',
+    name: 'Nostr Scruple Pool',
+    website: 'https://xsl.nostrwat.ch',
+    region_label: 'Nostr / Global',
+    regions: ['GLOBAL'],
+    color: '#a78bfa',
+    fee_pct: 1.0,
+    min_payout_xsl: 0.01,
+    status: 'online',
+    directoryOnly: true,
+    notes: 'Verified Scruple PPLNS pool (wss://xsl.nostrwat.ch/ws); live stats not yet indexed by pools.scruple.money.',
+    stats: {
+      hashrate_hps: 0,
+      network_share_pct: 0,
+      miners: 0,
+      workers: 0,
+      blocks_found: 0,
+      avg_effort_pct: null
+    },
+    decentralization: { recommended: true, score: 88 }
   }
 ];
 

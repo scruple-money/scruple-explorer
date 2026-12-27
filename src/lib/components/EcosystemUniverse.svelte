@@ -36,7 +36,9 @@
     ecash: true,
     wallets: true,
     mining: true,
+    gaming: true,
     apps: true,
+    hardware: true,
     labels: true
   });
 
@@ -219,7 +221,7 @@
       <div class="fallback-card">
         <h3>3D WebGL Renderer Unavailable</h3>
         <p>{webglError}</p>
-        <p class="muted small">Scroll below to explore the live wallets, 5-guardian eCash mint, and mining pools directory.</p>
+        <p class="muted small">Scroll below to explore the live wallets, 5-guardian eCash mint, gaming rooms, ESP32 devices, and mining pools directory.</p>
       </div>
     </div>
   {/if}
@@ -294,7 +296,9 @@
           { id: 'ecash', label: 'eCash Bank' },
           { id: 'wallets', label: 'Wallets' },
           { id: 'mining', label: 'Miners' },
-          { id: 'apps', label: 'Apps' }
+          { id: 'gaming', label: 'Gaming' },
+          { id: 'apps', label: 'Apps' },
+          { id: 'hardware', label: 'Hardware' }
         ] as preset}
           <button
             type="button"
@@ -360,7 +364,9 @@
             { key: 'ecash', label: 'eCash Bank & Multisig Chain', color: '#c084fc' },
             { key: 'wallets', label: 'Hardware & App Wallets', color: '#38f29c' },
             { key: 'mining', label: 'Mining Rigs & Block Forge', color: '#ff9f00' },
-            { key: 'apps', label: 'Apps & Infrastructure', color: '#60a5fa' }
+            { key: 'gaming', label: 'Gaming Rooms & Casino', color: '#f472b6' },
+            { key: 'apps', label: 'Apps & Infrastructure', color: '#60a5fa' },
+            { key: 'hardware', label: 'ESP32 & Physical Devices', color: '#fbbf24' }
           ] as item}
             <button
               type="button"
@@ -421,7 +427,11 @@
                           ? 'SOLO CPU MINERS · RANDOMX'
                           : selectedEntity.kind === 'future-mint'
                             ? 'PROJECTED L2 BRANCH BANK'
-                            : 'ECOSYSTEM INFRASTRUCTURE'}
+                            : selectedEntity.kind === 'app'
+                              ? `ECOSYSTEM · ${(selectedEntity.meta?.app?.category || 'APP').toUpperCase()}`
+                              : selectedEntity.kind === 'hardware'
+                                ? 'PHYSICAL DEVICE · ESP32'
+                                : 'ECOSYSTEM INFRASTRUCTURE'}
           </span>
           <h2>{selectedEntity.name}</h2>
         </div>
@@ -629,6 +639,27 @@
           </div>
           <div class="inspector-links">
             <a class="cta-link" href={app.url} target="_blank" rel="noopener noreferrer">Visit {app.name} ↗</a>
+          </div>
+
+        {:else if selectedEntity.kind === 'hardware'}
+          {@const hw = selectedEntity.meta.hardware}
+          <p class="inspector-desc">{hw.description}</p>
+          <div class="mini-section">
+            <div class="mini-title">Category</div>
+            <div class="small muted">{hw.category}</div>
+          </div>
+          {#if hw.features?.length}
+            <div class="mini-section">
+              <div class="mini-title">Firmware Sketches</div>
+              <div class="feature-tags">
+                {#each hw.features as feat}
+                  <span class="feat-tag">{feat}</span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+          <div class="inspector-links">
+            <a class="cta-link" href={hw.url} target="_blank" rel="noopener noreferrer">View Device ↗</a>
           </div>
         {/if}
       </div>

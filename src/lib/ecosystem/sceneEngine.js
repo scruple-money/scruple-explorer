@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   computeGrowthState,
   ECOSYSTEM_APPS,
+  ECOSYSTEM_HARDWARE,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   FALLBACK_POOLS,
@@ -15,6 +16,7 @@ import {
 } from './catalog.js';
 import {
   buildCyberApp,
+  buildCyberHardware,
   buildCyberVaultBank,
   buildCyberWallet,
   buildGuardianSentinel,
@@ -51,6 +53,14 @@ const CAMERA_PRESETS = {
   apps: {
     position: new THREE.Vector3(2.5, 22.0, 35.0),
     target: new THREE.Vector3(1.5, 0.0, 0.0)
+  },
+  gaming: {
+    position: new THREE.Vector3(19.5, 13.5, -15.5),
+    target: new THREE.Vector3(11.8, 5.6, -8.2)
+  },
+  hardware: {
+    position: new THREE.Vector3(3.5, 11.5, 16.0),
+    target: new THREE.Vector3(0.6, 5.8, 7.8)
   }
 };
 
@@ -249,7 +259,9 @@ export class EcosystemSceneEngine {
       ecash: true,
       wallets: true,
       mining: true,
+      gaming: true,
       apps: true,
+      hardware: true,
       labels: true
     };
 
@@ -258,6 +270,7 @@ export class EcosystemSceneEngine {
     this.bridges = [];
     this.walletEntries = [];
     this.appEntries = [];
+    this.hardwareEntries = [];
     this.poolEntries = [];
     this.guardianEntries = [];
     this.futureMintEntries = [];
@@ -803,6 +816,12 @@ export class EcosystemSceneEngine {
     this.appsLayerGroup = new THREE.Group();
     this.scene.add(this.appsLayerGroup);
 
+    this.gamingLayerGroup = new THREE.Group();
+    this.scene.add(this.gamingLayerGroup);
+
+    this.hardwareLayerGroup = new THREE.Group();
+    this.scene.add(this.hardwareLayerGroup);
+
     const appPositions = new Map();
     const apps = Array.isArray(this.data?.apps) ? this.data.apps : ECOSYSTEM_APPS;
 
@@ -811,8 +830,13 @@ export class EcosystemSceneEngine {
       'app-explorer': new THREE.Vector3(-4.2, 10.2, -5.2),
       'app-pools': new THREE.Vector3(1.8, -8.6, 7.6),
       'app-talk': new THREE.Vector3(9.4, 9.6, -6.2),
+      'app-p2p-trading': new THREE.Vector3(-12.2, 5.2, -7.2),
       'app-scruplex': new THREE.Vector3(-12.2, 5.2, -7.2),
-      'app-graindrop': new THREE.Vector3(-11.4, -3.4, -8.8)
+      'app-graindrop': new THREE.Vector3(-11.4, -3.4, -8.8),
+      'app-pow-faucet': new THREE.Vector3(-14.6, -1.6, -5.4),
+      'app-payjoin': new THREE.Vector3(-2.8, 12.6, -7.4),
+      'app-satoshi-stacks': new THREE.Vector3(12.6, 4.4, -9.6),
+      'app-casino': new THREE.Vector3(15.6, 8.6, -6.8)
     };
 
     apps.forEach((app, idx) => {
@@ -825,13 +849,18 @@ export class EcosystemSceneEngine {
         );
       appPositions.set(app.id, pos);
 
+      const isGaming = /^Gaming/i.test(app.category || '');
+      const parentGroup = isGaming ? this.gamingLayerGroup : this.appsLayerGroup;
       const cyberApp = buildCyberApp(app);
       cyberApp.root.position.copy(pos);
-      this.appsLayerGroup.add(cyberApp.root);
+      parentGroup.add(cyberApp.root);
 
-      const targetPos = app.connectsTo?.includes('mining-belt')
-        ? new THREE.Vector3(0, -4.6, 3.8)
-        : new THREE.Vector3(0, 0, 0);
+      let targetPos = new THREE.Vector3(0, 0, 0);
+      if (app.connectsTo?.includes('mining-belt')) {
+        targetPos = new THREE.Vector3(0, -4.6, 3.8);
+      } else if (app.connectsTo?.includes('mint-primary')) {
+        targetPos = MINT_CENTER.clone();
+      }
       const bridge = createEnergyBridge({
         from: pos,
         to: targetPos,
@@ -842,7 +871,7 @@ export class EcosystemSceneEngine {
         packetSpeed: 0.16,
         packetSize: 0.1
       });
-      this.appsLayerGroup.add(bridge.group);
+      parentGroup.add(bridge.group);
       this.bridges.push({
         id: `bridge-${app.id}`,
         endpoints: [app.id, app.connectsTo?.[0] || 'blockchain'],
@@ -852,6 +881,8 @@ export class EcosystemSceneEngine {
       this.appEntries.push({
         app,
         group: cyberApp.root,
+        parentGroup,
+        isGaming,
         spinner: cyberApp.spinner,
         bridge,
         basePos: pos.clone(),
@@ -884,7 +915,9 @@ export class EcosystemSceneEngine {
       'scruple-core': new THREE.Vector3(-8.8, 1.4, 2.8),
       'scruple-wallet': new THREE.Vector3(-7.4, -2.0, 6.4),
       'scruple-chrome': new THREE.Vector3(-6.4, 6.8, 4.8),
-      'garner-wallet': new THREE.Vector3(-11.4, 4.6, 6.8)
+      'scrumple': new THREE.Vector3(5.4, 9.4, 4.0),
+      'garner-wallet': new THREE.Vector3(-11.4, 4.6, 6.8),
+      'garner-extension': new THREE.Vector3(-12.8, 1.6, 5.6)
     };
 
     const wallets = Array.isArray(this.data?.wallets) ? this.data.wallets : ECOSYSTEM_WALLETS;
@@ -960,6 +993,79 @@ export class EcosystemSceneEngine {
           const v = new THREE.Vector3();
           model.root.getWorldPosition(v);
           v.y += 1.15;
+          return v;
+        }
+      });
+    });
+
+    // Physical hardware devices (ESP32 T-Display firmware suite, etc.)
+    const hardwareCoords = {
+      'hw-ttgo-tdisplay': new THREE.Vector3(1.2, 7.4, 9.2)
+    };
+    const hardware = Array.isArray(this.data?.hardware)
+      ? this.data.hardware
+      : ECOSYSTEM_HARDWARE;
+
+    hardware.forEach((hw, idx) => {
+      const pos = hardwareCoords[hw.id] ?? new THREE.Vector3(-3 + idx * 2.2, 6.4, 9.4);
+      const model = buildCyberHardware(hw);
+      model.root.position.copy(pos);
+      this.hardwareLayerGroup.add(model.root);
+
+      const hwBridges = [];
+      for (const targetId of hw.connectsTo ?? []) {
+        let toVec = new THREE.Vector3(0, 0, 0);
+        let bridgeColor = hw.color || '#fbbf24';
+        let lift = 1.3;
+        if (targetId === 'mint-primary') {
+          toVec = MINT_CENTER.clone();
+          bridgeColor = '#c084fc';
+          lift = 1.8;
+        } else if (appPositions.has(targetId)) {
+          toVec = appPositions.get(targetId).clone();
+          lift = 0.9;
+        }
+        const bridge = createEnergyBridge({
+          from: pos,
+          to: toVec,
+          arcLift: lift,
+          color: bridgeColor,
+          opacity: 0.42,
+          packetCount: 2,
+          packetSpeed: 0.24,
+          packetSize: 0.1
+        });
+        this.hardwareLayerGroup.add(bridge.group);
+        hwBridges.push({ targetId, bridge });
+        this.bridges.push({
+          id: `bridge-${hw.id}-${targetId}`,
+          endpoints: [hw.id, targetId],
+          bridge
+        });
+      }
+
+      this.hardwareEntries.push({
+        hardware: hw,
+        group: model.root,
+        bridges: hwBridges,
+        basePos: pos.clone(),
+        idx
+      });
+
+      this.#registerEntity({
+        id: hw.id,
+        kind: 'hardware',
+        name: hw.name,
+        subtitle: hw.category,
+        color: hw.color || '#fbbf24',
+        mesh: model.hitMesh,
+        group: model.root,
+        labelPriority: 2,
+        meta: { kind: 'hardware', hardware: hw },
+        positionFn: () => {
+          const v = new THREE.Vector3();
+          model.root.getWorldPosition(v);
+          v.y += 1.05;
           return v;
         }
       });
@@ -1367,15 +1473,28 @@ export class EcosystemSceneEngine {
     }
 
     for (const entry of this.appEntries) {
-      const show = this.visibility.apps && gs.progress >= (entry.app.launchedAtProgress ?? 0);
+      const layerVisible = entry.isGaming ? this.visibility.gaming : this.visibility.apps;
+      const needsMint = entry.app.connectsTo?.includes('mint-primary');
+      const mintReady = !needsMint || (this.visibility.ecash && gs.mintActive);
+      const show = layerVisible && mintReady && gs.progress >= (entry.app.launchedAtProgress ?? 0);
       entry.group.visible = show;
       entry.bridge.group.visible = show;
+    }
+
+    for (const entry of this.hardwareEntries) {
+      const show =
+        this.visibility.hardware &&
+        gs.progress >= (entry.hardware.launchedAtProgress ?? 0);
+      entry.group.visible = show;
+      for (const b of entry.bridges) b.bridge.group.visible = show;
     }
 
     this.nodesLayerGroup.visible = this.visibility.nodes;
     this.miningLayerGroup.visible = this.visibility.mining;
     this.appsLayerGroup.visible = this.visibility.apps;
+    this.gamingLayerGroup.visible = this.visibility.gaming;
     this.walletsLayerGroup.visible = this.visibility.wallets;
+    this.hardwareLayerGroup.visible = this.visibility.hardware;
     this.ecashLayerGroup.visible = this.visibility.ecash;
 
     this.#syncNodesGeometry(this.currentBlockchainRadius, gs.visibleNodeBeacons);
@@ -1752,15 +1871,20 @@ export class EcosystemSceneEngine {
       }
 
       // 5. Gentle hover & mechanical animations on Wallets, Apps, and Mining Rigs
-      for (const we of this.walletEntries) {
-        if (!we.group.visible) continue;
-        we.group.position.y = we.basePos.y + Math.sin(this.elapsed * 1.1 + we.idx * 1.4) * 0.14;
-        we.group.rotation.y = Math.sin(this.elapsed * 0.5 + we.idx) * 0.38;
+      for (const wa of this.walletEntries) {
+        if (!wa.group.visible) continue;
+        wa.group.position.y = wa.basePos.y + Math.sin(this.elapsed * 1.1 + wa.idx * 1.4) * 0.14;
+        wa.group.rotation.y = Math.sin(this.elapsed * 0.5 + wa.idx) * 0.38;
       }
       for (const ae of this.appEntries) {
         if (!ae.group.visible) continue;
         ae.group.position.y = ae.basePos.y + Math.cos(this.elapsed * 0.95 + ae.idx) * 0.12;
         if (ae.spinner) ae.spinner.rotation.z += dt * 0.85 * speedMult;
+      }
+      for (const he of this.hardwareEntries) {
+        if (!he.group.visible) continue;
+        he.group.position.y = he.basePos.y + Math.sin(this.elapsed * 1.05 + he.idx) * 0.1;
+        he.group.rotation.y = Math.sin(this.elapsed * 0.45 + he.idx) * 0.3;
       }
 
       if (this.soloCloud) this.soloCloud.rotation.y += dt * 0.03 * speedMult;

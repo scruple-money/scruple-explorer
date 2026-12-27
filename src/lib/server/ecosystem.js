@@ -1,5 +1,6 @@
 import {
   ECOSYSTEM_APPS,
+  ECOSYSTEM_HARDWARE,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   FALLBACK_POOLS
@@ -111,42 +112,56 @@ async function fetchPoolsSnapshot() {
     const list = Array.isArray(raw?.pools) ? raw.pools : [];
     const decentralization = raw?.decentralization ?? {};
     const networkStats = raw?.network_stats ?? {};
+    const livePools = list.map((p) => ({
+      id: String(p.id),
+      name: String(p.name),
+      website: String(p.website || ''),
+      ws_url: String(p.ws_url || ''),
+      region_label: String(p.region_label || ''),
+      regions: Array.isArray(p.regions) ? p.regions : [],
+      color: String(p.color || '#ff9f00'),
+      fee_pct: Number(p.fee_pct ?? 1),
+      min_payout_xsl: Number(p.min_payout_xsl ?? 0.01),
+      status: String(p.status || 'online'),
+      privacy_mode: String(p.privacy_mode || 'private'),
+      payout_scheme: String(p.payout_scheme || 'PPLNS'),
+      notes: String(p.notes || ''),
+      stats: {
+        height: p.stats?.height ?? null,
+        hashrate_hps: Number(p.stats?.hashrate_hps ?? 0),
+        hashrate_1h_hps: Number(p.stats?.hashrate_1h_hps ?? 0),
+        network_share_pct: Number(p.stats?.network_share_pct ?? 0),
+        miners: Number(p.stats?.miners ?? 0),
+        workers: Number(p.stats?.workers ?? 0),
+        blocks_found: Number(p.stats?.blocks_found ?? 0),
+        blocks_confirmed: Number(p.stats?.blocks_confirmed ?? 0),
+        avg_effort_pct: p.stats?.avg_effort_pct ?? null,
+        current_effort_pct: p.stats?.current_effort_pct ?? null,
+        total_paid_grains: Number(p.stats?.total_paid_grains ?? 0)
+      },
+      decentralization: {
+        recommended: Boolean(p.decentralization?.recommended),
+        score: Number(p.decentralization?.score ?? 80),
+        reasons: Array.isArray(p.decentralization?.reasons) ? p.decentralization.reasons : []
+      }
+    }));
+
+    // Directory-only pools listed in Awesome Scruple that the live aggregator doesn't index yet.
+    const liveIds = new Set(livePools.map((p) => p.id));
+    const curatedExtras = FALLBACK_POOLS.filter(
+      (fp) => fp.directoryOnly && !liveIds.has(fp.id)
+    ).map((fp) => ({
+      ...fp,
+      ws_url: '',
+      privacy_mode: 'private',
+      payout_scheme: 'PPLNS',
+      stats_source: 'directory'
+    }));
+
     return {
       live: true,
       updatedAt: Number(raw?.updated_at ?? Math.floor(Date.now() / 1000)),
-      list: list.map((p) => ({
-        id: String(p.id),
-        name: String(p.name),
-        website: String(p.website || ''),
-        ws_url: String(p.ws_url || ''),
-        region_label: String(p.region_label || ''),
-        regions: Array.isArray(p.regions) ? p.regions : [],
-        color: String(p.color || '#ff9f00'),
-        fee_pct: Number(p.fee_pct ?? 1),
-        min_payout_xsl: Number(p.min_payout_xsl ?? 0.01),
-        status: String(p.status || 'online'),
-        privacy_mode: String(p.privacy_mode || 'private'),
-        payout_scheme: String(p.payout_scheme || 'PPLNS'),
-        notes: String(p.notes || ''),
-        stats: {
-          height: p.stats?.height ?? null,
-          hashrate_hps: Number(p.stats?.hashrate_hps ?? 0),
-          hashrate_1h_hps: Number(p.stats?.hashrate_1h_hps ?? 0),
-          network_share_pct: Number(p.stats?.network_share_pct ?? 0),
-          miners: Number(p.stats?.miners ?? 0),
-          workers: Number(p.stats?.workers ?? 0),
-          blocks_found: Number(p.stats?.blocks_found ?? 0),
-          blocks_confirmed: Number(p.stats?.blocks_confirmed ?? 0),
-          avg_effort_pct: p.stats?.avg_effort_pct ?? null,
-          current_effort_pct: p.stats?.current_effort_pct ?? null,
-          total_paid_grains: Number(p.stats?.total_paid_grains ?? 0)
-        },
-        decentralization: {
-          recommended: Boolean(p.decentralization?.recommended),
-          score: Number(p.decentralization?.score ?? 80),
-          reasons: Array.isArray(p.decentralization?.reasons) ? p.decentralization.reasons : []
-        }
-      })),
+      list: [...livePools, ...curatedExtras],
       decentralization: {
         trackedHashrateHps: Number(decentralization.tracked_hashrate_hps ?? 0),
         trackedPoolSharePct: Number(decentralization.tracked_pool_share_pct ?? 0),
@@ -395,6 +410,7 @@ export async function getEcosystemData({ force = false } = {}) {
         },
         wallets: ECOSYSTEM_WALLETS,
         apps: ECOSYSTEM_APPS,
+        hardware: ECOSYSTEM_HARDWARE,
         timeline: buildCompactTimeline(primary?.chain?.points, primary?.nodeHistory)
       };
 

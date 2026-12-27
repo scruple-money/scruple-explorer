@@ -579,6 +579,45 @@ export function buildCyberWallet(wallet) {
       scr.position.set(0, 0, 0.068);
       root.add(scr);
     }
+  } else if (wallet.id === 'scrumple' || wallet.id === 'garner-extension') {
+    // Browser Extension Window (Scrumple dual-rail / Garner Extension privacy shield)
+    const isDualExt = wallet.id === 'scrumple';
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.98, 0.1), hull);
+    addNeonEdges(win, color, 0.92);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.17, 0.11), neonMat(color, 0.7));
+    bar.position.y = 0.38;
+    root.add(win, bar);
+
+    // Window control dots
+    for (let i = 0; i < 3; i += 1) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), neonMat(color, 0.9));
+      dot.position.set(-0.54 + i * 0.11, 0.38, 0.09);
+      root.add(dot);
+    }
+
+    if (isDualExt) {
+      // Split dual-rail extension panes + SQIsign Round-3 hexagonal sigil
+      const topScr = new THREE.Mesh(new THREE.PlaneGeometry(1.14, 0.35), neonMat('#00ddff', 0.95));
+      topScr.position.set(0, 0.06, 0.06);
+      const botScr = new THREE.Mesh(new THREE.PlaneGeometry(1.14, 0.31), neonMat('#c084fc', 1.0));
+      botScr.position.set(0, -0.27, 0.06);
+      const sigil = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 6), neonMat('#38f29c', 1.25));
+      sigil.rotation.x = Math.PI / 2;
+      sigil.position.set(0, -0.27, 0.1);
+      root.add(topScr, botScr, sigil);
+    } else {
+      // Privacy shield pane + slashed-eye privacy glyph
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.14, 0.66), neonMat(color, 0.85));
+      pane.position.set(0, -0.08, 0.06);
+      root.add(pane);
+      const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.36, 0.08, 6), neonMat('#eef6ff', 1.05));
+      shield.rotation.x = Math.PI / 2;
+      shield.position.set(0, -0.08, 0.1);
+      const slash = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.06, 0.06), neonMat('#0ea5e9', 1.2));
+      slash.rotation.z = -0.7;
+      slash.position.set(0, -0.08, 0.14);
+      root.add(shield, slash);
+    }
   } else if (wallet.id === 'scruple-pay') {
     // Merchant POS Checkout Terminal (angled kiosk + base)
     const base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.24, 0.88), hull);
@@ -703,17 +742,221 @@ export function buildCyberApp(app) {
     wave2.position.y = 0.72;
     root.add(mast, wave1, wave2);
     spinner = wave2;
-  } else if (app.id === 'app-scruplex') {
-    // Exchange Twin-Pillar Swap Gate (XSL <-> BTC)
-    const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.1, 0.28), hull);
-    p1.position.x = -0.4;
-    addNeonEdges(p1, color, 0.85);
-    const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.1, 0.28), hull);
-    p2.position.x = 0.4;
-    addNeonEdges(p2, color, 0.85);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.04, 8, 24), neon);
-    root.add(p1, p2, ring);
-    spinner = ring;
+  } else if (app.id === 'app-scruplex' || app.id === 'app-p2p-trading') {
+    // P2P Trading Post: striped market booth + orderbook bars + XSL/BTC swap ring
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.42, 0.62), hull);
+    counter.position.y = -0.38;
+    addNeonEdges(counter, color, 0.85);
+    const pillarL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.0, 0.14), hull);
+    pillarL.position.set(-0.44, 0.22, -0.2);
+    addNeonEdges(pillarL, color, 0.7);
+    const pillarR = pillarL.clone();
+    pillarR.position.x = 0.44;
+    root.add(counter, pillarL, pillarR);
+
+    // Striped market awning
+    for (let i = 0; i < 5; i += 1) {
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.21, 0.1, 0.82),
+        neonMat(i % 2 === 0 ? color : '#1e293b', i % 2 === 0 ? 0.85 : 0.15)
+      );
+      stripe.position.set(-0.42 + i * 0.21, 0.78, 0);
+      stripe.rotation.x = 0.22;
+      root.add(stripe);
+    }
+
+    // Holographic orderbook depth bars on the counter
+    for (let i = 0; i < 4; i += 1) {
+      const h = 0.1 + ((i * 37) % 23) / 60;
+      const barMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, h, 0.06),
+        neonMat(i % 2 === 0 ? '#38f29c' : '#ff5a67', 1.15)
+      );
+      barMesh.position.set(-0.28 + i * 0.18, -0.15 + h / 2, 0.33);
+      root.add(barMesh);
+    }
+
+    // XSL ↔ BTC atomic swap ring with two orbiting coin medallions
+    const swapRing = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.045, 8, 28), neon);
+    swapRing.position.y = 1.12;
+    root.add(swapRing);
+    const orbitCoins = new THREE.Group();
+    orbitCoins.position.y = 1.12;
+    const coinA = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.05, 16), neonMat('#00ddff', 1.25));
+    coinA.rotation.x = Math.PI / 2;
+    coinA.position.x = 0.5;
+    const coinB = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.05, 16), neonMat('#f59e0b', 1.25));
+    coinB.rotation.x = Math.PI / 2;
+    coinB.position.x = -0.5;
+    orbitCoins.add(coinA, coinB);
+    root.add(orbitCoins);
+    spinner = orbitCoins;
+  } else if (app.id === 'app-casino') {
+    // Provably Fair Casino: neon slot cabinet + roulette wheel + floating dice
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.25, 0.68), hull);
+    cabinet.position.y = -0.05;
+    addNeonEdges(cabinet, '#f472b6', 0.95);
+    const crown = new THREE.Mesh(
+      new THREE.BoxGeometry(0.82, 0.24, 0.72),
+      neonMat('#f472b6', 1.1)
+    );
+    crown.position.y = 0.72;
+
+    // Three glowing reel windows
+    for (let i = 0; i < 3; i += 1) {
+      const reel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.42, 0.06),
+        neonMat(i === 1 ? '#ffd43b' : '#e879f9', 1.05)
+      );
+      reel.position.set(-0.27 + i * 0.27, 0.12, 0.36);
+      root.add(reel);
+    }
+
+    // Side lever arm
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.06), neonMat('#f472b6', 1.1));
+    lever.position.set(0.58, 0.12, 0);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 12), neonMat('#ffd43b', 1.3));
+    knob.position.set(0.58, 0.48, 0);
+    root.add(cabinet, crown, lever, knob);
+
+    // Spinning roulette wheel crown + orbiting dice (spinner group)
+    const spinners = new THREE.Group();
+    spinners.position.set(0, 1.05, 0);
+    const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.055, 8, 28), neonMat('#e879f9', 1.2));
+    wheelRim.rotation.x = Math.PI / 2;
+    const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.12, 12), neonMat('#ffd43b', 1.25));
+    spinners.add(wheelRim, wheelHub);
+    for (let i = 0; i < 4; i += 1) {
+      const spoke = new THREE.Mesh(
+        new THREE.BoxGeometry(0.34, 0.035, 0.035),
+        neonMat(i % 2 === 0 ? '#f472b6' : '#ffd43b', 1.0)
+      );
+      spoke.position.set(Math.cos(i * Math.PI * 0.5) * 0.2, 0, Math.sin(i * Math.PI * 0.5) * 0.2);
+      spoke.rotation.y = -i * Math.PI * 0.5;
+      spinners.add(spoke);
+    }
+    const die = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.24, 0.24),
+      neonMat('#eef6ff', 1.15)
+    );
+    die.position.set(0.7, 1.32, 0.2);
+    root.add(spinners, die);
+    spinner = spinners;
+  } else if (app.id === 'app-satoshi-stacks') {
+    // Nostr Poker Room: emerald felt table, fanned hole cards, chip stacks & floating spade
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.09, 10, 36), hull);
+    rim.rotation.x = Math.PI / 2;
+    rim.scale.z = 0.66;
+    addNeonEdges(rim, '#22c55e', 0.85);
+    const felt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.9, 0.9, 0.08, 36),
+      new THREE.MeshStandardMaterial({
+        color: '#14532d',
+        emissive: '#22c55e',
+        emissiveIntensity: 0.45,
+        metalness: 0.15,
+        roughness: 0.75
+      })
+    );
+    felt.scale.z = 0.66;
+    root.add(rim, felt);
+
+    // Table legs
+    for (let i = 0; i < 4; i += 1) {
+      const leg = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.38, 0.09),
+        darkHullMat('#141b33', '#0f172a', 0.3)
+      );
+      leg.position.set(Math.cos(i * Math.PI * 0.5 + 0.78) * 0.62, -0.22, Math.sin(i * Math.PI * 0.5 + 0.78) * 0.4);
+      root.add(leg);
+    }
+
+    // Fanned hole cards floating above the felt
+    const cardFan = new THREE.Group();
+    cardFan.position.y = 0.32;
+    for (let i = 0; i < 5; i += 1) {
+      const card = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.4, 0.025),
+        neonMat(i % 2 === 0 ? '#eef6ff' : '#f472b6', 0.85)
+      );
+      card.position.x = (i - 2) * 0.16;
+      card.rotation.z = (i - 2) * 0.17;
+      cardFan.add(card);
+    }
+    root.add(cardFan);
+
+    // Glowing poker chip stacks
+    const chipColors = ['#ffd43b', '#f472b6', '#38f29c'];
+    for (let s = 0; s < 3; s += 1) {
+      for (let c = 0; c < 3 - (s % 2); c += 1) {
+        const chip = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.11, 0.055, 14),
+          neonMat(chipColors[s], 1.0)
+        );
+        chip.position.set(-0.52 + s * 0.52, 0.09 + c * 0.065, 0.34);
+        root.add(chip);
+      }
+    }
+
+    // Floating spade medallion above the table
+    const spade = new THREE.Group();
+    spade.position.y = 1.12;
+    const spadeDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), neonMat('#22c55e', 1.3));
+    const spadeStem = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.3, 8), neonMat('#22c55e', 1.15));
+    spadeStem.position.y = -0.28;
+    spade.add(spadeDiamond, spadeStem);
+    root.add(spade);
+    spinner = spade;
+  } else if (app.id === 'app-pow-faucet') {
+    // WebAssembly RandomX PoW Faucet: cyber spigot + glowing grain drips + WASM cube
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.15, 12), hull);
+    pipe.position.set(-0.32, 0.05, 0);
+    addNeonEdges(pipe, color, 0.85);
+    const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.62, 10), hull);
+    spout.rotation.z = Math.PI / 2;
+    spout.position.set(0.05, 0.42, 0);
+    addNeonEdges(spout, color, 0.8);
+    const valve = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.04, 8, 22), neon);
+    valve.position.set(-0.32, 0.72, 0);
+    root.add(pipe, spout, valve);
+
+    // Three glowing grain droplets dripping from the spout
+    for (let i = 0; i < 3; i += 1) {
+      const drip = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), neonMat('#34d399', 1.35));
+      drip.position.set(0.34, 0.30 - i * 0.22, 0);
+      root.add(drip);
+    }
+
+    // Wireframe WASM/RandomX cube pulsing under the spout
+    const wasm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.38, 0.38),
+      new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity: 0.85 })
+    );
+    wasm.position.set(0.34, -0.12, 0);
+    root.add(wasm);
+    spinner = wasm;
+  } else if (app.id === 'app-payjoin') {
+    // Two-party PayJoin: interlocking coin rings + converging arrows + privacy crystal
+    const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.065, 10, 28), neonMat('#a78bfa', 1.15));
+    ringA.position.x = -0.24;
+    const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.065, 10, 28), neonMat('#38bdf8', 1.15));
+    ringB.position.x = 0.24;
+    ringB.rotation.y = Math.PI / 2.4;
+    root.add(ringA, ringB);
+
+    // Converging payment arrows
+    const arrowA = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 8), neonMat('#a78bfa', 1.2));
+    arrowA.rotation.z = -Math.PI / 2;
+    arrowA.position.set(-0.68, 0.58, 0);
+    const arrowB = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 8), neonMat('#38bdf8', 1.2));
+    arrowB.rotation.z = Math.PI / 2;
+    arrowB.position.set(0.68, 0.58, 0);
+    root.add(arrowA, arrowB);
+
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), neonMat('#e9d5ff', 1.25));
+    crystal.position.y = 0.88;
+    root.add(crystal);
+    spinner = crystal;
   } else {
     // Compact Cyber Beacon (Scruple Pools / Graindrop)
     const core = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.46, 0.95, 8), hull);
@@ -725,4 +968,81 @@ export function buildCyberApp(app) {
   }
 
   return { root, hitMesh, spinner };
+}
+
+/**
+ * Build recognizable cyberpunk 3D hardware silhouettes for physical Scruple devices.
+ * Currently: Scruple × TTGO T-Display ESP32 board (block clock, node sentry, peer map, pay till).
+ */
+export function buildCyberHardware(hw) {
+  const root = new THREE.Group();
+  const color = hw.color || '#fbbf24';
+  const hull = darkHullMat('#151c33', '#0f172a', 0.3);
+  const gold = neonMat('#ffd43b', 0.95);
+
+  const hitMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(1.9, 1.45, 1.1),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  root.add(hitMesh);
+
+  // ESP32 TTGO T-Display PCB board
+  const pcb = new THREE.Mesh(new THREE.BoxGeometry(1.62, 1.0, 0.1), hull);
+  addNeonEdges(pcb, color, 0.88);
+  root.add(pcb);
+
+  // Dual-row gold pin headers along top and bottom edges
+  const pinGeo = new THREE.BoxGeometry(0.055, 0.1, 0.07);
+  for (let i = 0; i < 15; i += 1) {
+    const pinTop = new THREE.Mesh(pinGeo, gold);
+    pinTop.position.set(-0.7 + i * 0.1, 0.56, 0);
+    const pinBot = pinTop.clone();
+    pinBot.position.y = -0.56;
+    root.add(pinTop, pinBot);
+  }
+
+  // ESP32 RF metal shield
+  const rfShield = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.46, 0.14), darkHullMat('#252b45', '#451a03', 0.35));
+  rfShield.position.set(-0.48, 0.14, 0.1);
+  addNeonEdges(rfShield, '#ffd43b', 0.7);
+  root.add(rfShield);
+
+  // TFT LCD screen bezel + glowing display
+  const screenFrame = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.74, 0.12), darkHullMat('#0b1020', '#0f172a', 0.4));
+  screenFrame.position.set(0.3, 0, 0.09);
+  addNeonEdges(screenFrame, color, 0.95);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.58), neonMat(color, 1.05));
+  screen.position.set(0.3, 0, 0.16);
+  root.add(screenFrame, screen);
+
+  // Glowing block-clock glyph (ring + 3 mini block bars) on the TFT display
+  const clockRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 8, 20), neonMat('#eef6ff', 1.35));
+  clockRing.position.set(0.3, 0.02, 0.17);
+  const clockHand = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, 0.03), neonMat('#eef6ff', 1.35));
+  clockHand.position.set(0.36, 0.02, 0.175);
+  const bars = new THREE.Group();
+  for (let i = 0; i < 3; i += 1) {
+    const b = new THREE.Mesh(
+      new THREE.BoxGeometry(0.09, 0.05, 0.03),
+      neonMat(i === 0 ? '#38f29c' : i === 1 ? '#ffd43b' : '#f472b6', 1.2)
+    );
+    b.position.set(0.08 + i * 0.11, -0.16, 0.175);
+    bars.add(b);
+  }
+  root.add(clockRing, clockHand, bars);
+
+  // Radio antenna arc atop the board
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 6), neonMat(color, 1.15));
+  antenna.position.set(-0.78, 0.5, 0);
+  root.add(antenna);
+
+  const glowHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(1.12, 0.025, 8, 40),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending })
+  );
+  glowHalo.rotation.x = Math.PI / 2;
+  glowHalo.position.y = -0.35;
+  root.add(glowHalo);
+
+  return { root, hitMesh, spinner: clockRing, clockHand };
 }
