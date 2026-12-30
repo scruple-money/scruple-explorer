@@ -1,5 +1,6 @@
 <script>
   import { untrack } from 'svelte';
+  import AddressQr from '$lib/components/AddressQr.svelte';
   import Age from '$lib/components/Age.svelte';
   import Amount from '$lib/components/Amount.svelte';
   import ErrorNotice from '$lib/components/ErrorNotice.svelte';
@@ -281,85 +282,95 @@
       </div>
     {/if}
 
-    <!-- mempool.space 2-column Address Summary Box -->
+    <!-- mempool.space 2-column Address Summary Box + QR Code -->
     <div class="mp-detail-box">
-      <div class="mp-detail-grid">
-        <div class="mp-detail-col">
-          <div class="mp-row">
-            <span class="mp-label">Mature balance</span>
-            <span class="mp-value">
-              <strong class="balance-hero" title={formatGrains(address.balance)}>
-                {formatXsl(address.balance)}
-              </strong>
-            </span>
+      <div class="address-summary-layout">
+        <div class="mp-detail-grid">
+          <div class="mp-detail-col">
+            <div class="mp-row">
+              <span class="mp-label">Mature balance</span>
+              <span class="mp-value">
+                <strong class="balance-hero" title={formatGrains(address.balance)}>
+                  {formatXsl(address.balance)}
+                </strong>
+              </span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Immature balance</span>
+              <span class="mp-value" class:accent-2={immatureNonZero}>
+                {formatXsl(address.immature)}
+              </span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Total received</span>
+              <span class="mp-value">
+                <span class="green-val">{formatXsl(address.received)}</span>
+                {#if pendingReceived > 0n}
+                  <span class="muted tiny" title="Unconfirmed mempool outputs to this address">
+                    (+{formatXsl(pendingReceived)} pending)
+                  </span>
+                {/if}
+              </span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Total sent</span>
+              <span class="mp-value">
+                <span>{formatXsl(address.sent)}</span>
+                {#if pendingSent > 0n}
+                  <span class="muted tiny" title="Unconfirmed mempool inputs spent from this address">
+                    (+{formatXsl(pendingSent)} pending)
+                  </span>
+                {/if}
+              </span>
+            </div>
           </div>
-          <div class="mp-row">
-            <span class="mp-label">Immature balance</span>
-            <span class="mp-value" class:accent-2={immatureNonZero}>
-              {formatXsl(address.immature)}
-            </span>
-          </div>
-          <div class="mp-row">
-            <span class="mp-label">Total received</span>
-            <span class="mp-value">
-              <span class="green-val">{formatXsl(address.received)}</span>
-              {#if pendingReceived > 0n}
-                <span class="muted tiny" title="Unconfirmed mempool outputs to this address">
-                  (+{formatXsl(pendingReceived)} pending)
-                </span>
-              {/if}
-            </span>
-          </div>
-          <div class="mp-row">
-            <span class="mp-label">Total sent</span>
-            <span class="mp-value">
-              <span>{formatXsl(address.sent)}</span>
-              {#if pendingSent > 0n}
-                <span class="muted tiny" title="Unconfirmed mempool inputs spent from this address">
-                  (+{formatXsl(pendingSent)} pending)
-                </span>
-              {/if}
-            </span>
+
+          <div class="mp-detail-col">
+            <div class="mp-row">
+              <span class="mp-label">Total balance</span>
+              <span class="mp-value">
+                <strong class="accent" title="Confirmed balance ({formatGrains(address.totalBalance ?? address.balance)})">
+                  {formatXsl(address.totalBalance ?? address.balance)}
+                </strong>
+                {#if pendingBalance !== 0n}
+                  <span
+                    class="badge {pendingBalance > 0n ? 'green' : 'red'}"
+                    title="Unconfirmed mempool net change ({formatGrains(pendingBalance)}); projected balance once confirmed: {formatXsl(projectedBalance)}"
+                  >
+                    {pendingBalance > 0n ? '+' : ''}{formatXsl(pendingBalance)} pending → {formatXsl(projectedBalance)}
+                  </span>
+                {/if}
+              </span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Fees paid</span>
+              <span class="mp-value">{formatXsl(address.fees)}</span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Transactions</span>
+              <span class="mp-value">{formatCount(address.txCount)}</span>
+            </div>
+            <div class="mp-row">
+              <span class="mp-label">Unspent outputs / Pending</span>
+              <span class="mp-value">
+                <span>{formatCount(address.utxoCount)} UTXO{address.utxoCount === 1 ? '' : 's'}</span>
+                <span class="muted">·</span>
+                {#if Number(address.pending) > 0}
+                  <span class="badge gold">{formatCount(address.pending)} pending</span>
+                {:else}
+                  <span class="muted">0 pending</span>
+                {/if}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div class="mp-detail-col">
-          <div class="mp-row">
-            <span class="mp-label">Total balance</span>
-            <span class="mp-value">
-              <strong class="accent" title="Confirmed balance ({formatGrains(address.totalBalance ?? address.balance)})">
-                {formatXsl(address.totalBalance ?? address.balance)}
-              </strong>
-              {#if pendingBalance !== 0n}
-                <span
-                  class="badge {pendingBalance > 0n ? 'green' : 'red'}"
-                  title="Unconfirmed mempool net change ({formatGrains(pendingBalance)}); projected balance once confirmed: {formatXsl(projectedBalance)}"
-                >
-                  {pendingBalance > 0n ? '+' : ''}{formatXsl(pendingBalance)} pending → {formatXsl(projectedBalance)}
-                </span>
-              {/if}
-            </span>
-          </div>
-          <div class="mp-row">
-            <span class="mp-label">Fees paid</span>
-            <span class="mp-value">{formatXsl(address.fees)}</span>
-          </div>
-          <div class="mp-row">
-            <span class="mp-label">Transactions</span>
-            <span class="mp-value">{formatCount(address.txCount)}</span>
-          </div>
-          <div class="mp-row">
-            <span class="mp-label">Unspent outputs / Pending</span>
-            <span class="mp-value">
-              <span>{formatCount(address.utxoCount)} UTXO{address.utxoCount === 1 ? '' : 's'}</span>
-              <span class="muted">·</span>
-              {#if Number(address.pending) > 0}
-                <span class="badge gold">{formatCount(address.pending)} pending</span>
-              {:else}
-                <span class="muted">0 pending</span>
-              {/if}
-            </span>
-          </div>
+        <div class="address-qr-pane">
+          <AddressQr
+            address={address.address}
+            format={address.format}
+            network={address.network}
+          />
         </div>
       </div>
     </div>
@@ -642,6 +653,34 @@
     gap: 0.5rem;
     flex-wrap: wrap;
     margin: -0.35rem 0 0.85rem;
+  }
+
+  .address-summary-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 186px;
+    align-items: stretch;
+  }
+
+  .address-qr-pane {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.85rem;
+    border-left: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.14);
+  }
+
+  @media (max-width: 1080px) {
+    .address-summary-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .address-qr-pane {
+      border-left: 0;
+      border-top: 1px solid var(--line);
+      padding: 0.85rem 1.1rem;
+      justify-content: flex-start;
+    }
   }
 
   .balance-hero {

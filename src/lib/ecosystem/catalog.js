@@ -317,6 +317,50 @@ export const ECOSYSTEM_HARDWARE = [
   }
 ];
 
+export const ECOSYSTEM_SIDECHAINS = [
+  {
+    id: 'sidechain-sterling',
+    name: 'Sterling Scruple',
+    category: 'Privacy Sidechain · ZK-STARK',
+    status: 'ACTIVATING',
+    statusLabel: 'Activating · Voting',
+    activation: {
+      stage: 'voting',
+      statusText: 'Voting in Progress',
+      rpcConnected: false,
+      note: 'SIP-0303 activation voting is currently underway on Scruple. Live sidechain RPC telemetry (height, vault peg balance, and shielded pool metrics) will stream here once activated.'
+    },
+    protocol: 'SIP-0303 VaultV3 · Plonky3 FRI STARK',
+    privacyModel: 'Fully Shielded UTXO (Zcash-style)',
+    bridgeModel: '1:1 Trustless STARK Vault + Forced Escape',
+    addressHrp: 'sxsl1…',
+    encryption: 'ML-KEM-512 (NIST Level 1)',
+    proofSystem: 'Plonky3 Goldilocks FRI STARK (Zero Trusted Setup)',
+    blockTimeSecs: 60,
+    maxBlockSizeMb: 4,
+    peakTps: '~27 TPS',
+    treeDepth: 32,
+    connectsTo: ['blockchain', 'mining-belt'],
+    tagline: 'Fully private Zcash-grade post-quantum STARK shielded sidechain (1:1 XSL peg)',
+    description:
+      'Clean-slate, pure post-quantum privacy sidechain pegged 1:1 to Scruple L1 via trustless SIP-0303 VaultV3 STARK proofs and secured by RandomX merge-mining. Zero trusted setup and zero elliptic curves in state: every shielded note, Poseidon2 commitment, Nullifier IMT entry, invisible HTLC swap, and recursive block proof is verified with statistical-ZK Plonky3 FRI STARKs and ML-KEM-512 note encryption, with a permissionless unilateral Forced Escape hatch.',
+    features: [
+      'Fully Shielded (Zcash-Style)',
+      'Plonky3 FRI STARKs (Zero Trusted Setup)',
+      'ML-KEM-512 PQ Encryption',
+      'SIP-0303 1:1 Trustless Vault',
+      'Unilateral Forced Escape',
+      'Invisible Shielded HTLCs',
+      'RandomX Merge-Mined'
+    ],
+    url: 'https://github.com/scruple-money/dark-scruple',
+    color: '#38f29c',
+    silverColor: '#bccad8',
+    accentColor: '#ff2a6d',
+    launchedAtProgress: 0.66
+  }
+];
+
 export const FALLBACK_MINT = {
   id: 'mint-primary',
   name: 'GrowNostr Mainnet Mint',
@@ -621,9 +665,12 @@ export function computeGrowthState(data, rawProgress = LIVE_TIMELINE_PROGRESS) {
   let activePoolCount;
   let mintActive;
   let activeMintCount;
+  let sidechainActive;
+  let activeSidechainCount;
   let phaseLabel;
 
   const totalPools = Math.max(1, (data?.pools?.list ?? FALLBACK_POOLS).length);
+  const sidechains = Array.isArray(data?.sidechains) ? data.sidechains : ECOSYSTEM_SIDECHAINS;
 
   if (t <= LIVE_TIMELINE_PROGRESS) {
     const u = t / LIVE_TIMELINE_PROGRESS; // 0..1 across genesis..today
@@ -663,6 +710,8 @@ export function computeGrowthState(data, rawProgress = LIVE_TIMELINE_PROGRESS) {
     activePoolCount = u < 0.16 ? 0 : Math.min(totalPools, Math.max(1, Math.round(((u - 0.14) / 0.86) * totalPools)));
     mintActive = t >= 0.44;
     activeMintCount = mintActive ? 1 : 0;
+    activeSidechainCount = sidechains.filter((sc) => t >= (sc.launchedAtProgress ?? 0.66)).length;
+    sidechainActive = activeSidechainCount > 0;
 
     if (isLivePoint) {
       nodeCount = currentKnownNodes;
@@ -673,6 +722,8 @@ export function computeGrowthState(data, rawProgress = LIVE_TIMELINE_PROGRESS) {
       activePoolCount = totalPools;
       mintActive = true;
       activeMintCount = 1;
+      activeSidechainCount = sidechains.length;
+      sidechainActive = activeSidechainCount > 0;
       phaseLabel = 'Live Network';
     } else if (u < 0.2) {
       phaseLabel = 'Genesis & Solo CPU Launch';
@@ -696,6 +747,8 @@ export function computeGrowthState(data, rawProgress = LIVE_TIMELINE_PROGRESS) {
     mintActive = true;
     const extraMints = PROJECTED_FUTURE_MINTS.filter((m) => t >= m.appearAtProgress).length;
     activeMintCount = 1 + extraMints;
+    activeSidechainCount = sidechains.length;
+    sidechainActive = activeSidechainCount > 0;
     phaseLabel =
       f < 0.45
         ? 'Projected Scale · Multi-Mint L2'
@@ -726,6 +779,8 @@ export function computeGrowthState(data, rawProgress = LIVE_TIMELINE_PROGRESS) {
     activePoolCount,
     mintActive,
     activeMintCount,
+    sidechainActive,
+    activeSidechainCount,
     blockchainRadius,
     visibleNodeBeacons,
     timestamp

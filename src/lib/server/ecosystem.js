@@ -1,6 +1,7 @@
 import {
   ECOSYSTEM_APPS,
   ECOSYSTEM_HARDWARE,
+  ECOSYSTEM_SIDECHAINS,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   FALLBACK_POOLS
@@ -411,6 +412,7 @@ export async function getEcosystemData({ force = false } = {}) {
         wallets: ECOSYSTEM_WALLETS,
         apps: ECOSYSTEM_APPS,
         hardware: ECOSYSTEM_HARDWARE,
+        sidechains: ECOSYSTEM_SIDECHAINS,
         timeline: buildCompactTimeline(primary?.chain?.points, primary?.nodeHistory)
       };
 

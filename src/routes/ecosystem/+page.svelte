@@ -15,6 +15,7 @@
   let wallets = $derived(eco?.wallets ?? []);
   let apps = $derived(eco?.apps ?? []);
   let hardware = $derived(eco?.hardware ?? []);
+  let sidechains = $derived(eco?.sidechains ?? []);
   let gamingApps = $derived(apps.filter((a) => /^Gaming/i.test(a.category || '')));
   let orbitingApps = $derived(apps.filter((a) => !/^Gaming/i.test(a.category || '')));
 
@@ -29,7 +30,7 @@
 
 <SeoHead
   title="3D Ecosystem Universe · Scruple Explorer"
-  description="Interactive 3D animated visualization of the Scruple (XSL) ecosystem: expanding Layer-1 blockchain node sphere, 5-guardian federated eCash mint, dual-rail and single-rail wallets, RandomX mining pools, gaming rooms and provably fair casino, ESP32 hardware devices, and network growth timeline."
+  description="Interactive 3D animated visualization of the Scruple (XSL) ecosystem: expanding Layer-1 blockchain node sphere, Sterling Scruple ZK-STARK shielded privacy sidechain, 5-guardian federated eCash mint, dual-rail and single-rail wallets, RandomX mining pools, gaming rooms and provably fair casino, ESP32 hardware devices, and network growth timeline."
 />
 
 <section class="universe-hero" aria-label="3D Scruple Ecosystem Visualization">
@@ -44,6 +45,60 @@
     </div>
     <a class="mono small" href={withBase('/analytics')}>Full Chain Analytics →</a>
   </div>
+
+  <!-- Zero-Knowledge Privacy Sidechains (Sterling Scruple) -->
+  {#if sidechains.length > 0}
+    <div class="atlas-block">
+      <div class="atlas-head">
+        <h3>Zero-Knowledge Privacy Sidechains</h3>
+        <span class="muted small">Trustless SIP-0303 STARK-verified sidechains pegged 1:1 to Scruple Layer 1</span>
+      </div>
+      {#each sidechains as sc}
+        <div class="box sterling-card" style="--sc-c: {sc.color}; --sc-accent: {sc.accentColor || '#ff2a6d'};">
+          <div class="box-title">
+            <span>
+              <span class="pool-dot" style="background: {sc.color}; box-shadow: 0 0 8px {sc.color};"></span>
+              {sc.name}
+            </span>
+            <div class="entity-actions">
+              <button type="button" class="locate-btn" onclick={() => locateIn3D(sc.id)}>Focus Mask in 3D ↑</button>
+              <button type="button" class="locate-btn" onclick={() => locateIn3D('sterling-bridge')}>Vault Bridge ↑</button>
+              {#if sc.url}
+                <a class="ext-btn" href={sc.url} target="_blank" rel="noopener noreferrer">↗</a>
+              {/if}
+            </div>
+          </div>
+
+          <div class="mint-meta-row">
+            {#if sc.status === 'ACTIVATING'}
+              <span class="activating-badge">
+                <span class="activating-pulse-dot" aria-hidden="true"></span>
+                ACTIVATING · VOTING
+              </span>
+            {/if}
+            <span class="val-pill green sm">{sc.privacyModel}</span>
+            <span class="badge dim">{sc.protocol}</span>
+            <span class="mono small muted">{sc.addressHrp} · {sc.blockTimeSecs}s / {sc.maxBlockSizeMb} MB ({sc.peakTps})</span>
+          </div>
+
+          {#if sc.status === 'ACTIVATING'}
+            <div class="atlas-voting-note small">
+              <strong class="mono">{sc.activation?.statusText || 'Voting in Progress'}</strong>
+              <span class="muted">· {sc.activation?.note || 'Live sidechain RPC telemetry will appear once activated.'}</span>
+            </div>
+          {/if}
+
+          <p class="small muted">{sc.description}</p>
+
+          <div class="feature-tags">
+            {#each sc.features ?? [] as feat}
+              <span class="feat-tag">{feat}</span>
+            {/each}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   <!-- Wallets by Connection Rail -->
   <div class="atlas-block">
@@ -498,6 +553,78 @@
     background:
       radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--card-c, #f472b6) 14%, transparent), transparent 55%),
       var(--bg-box, #171c2a);
+  }
+
+  .sterling-card {
+    border-top: 2px solid var(--sc-c, #38f29c);
+    display: flex;
+    flex-direction: column;
+    gap: 0.72rem;
+    background:
+      radial-gradient(circle at 0% 0%, color-mix(in srgb, var(--sc-c, #38f29c) 14%, transparent), transparent 52%),
+      radial-gradient(circle at 100% 100%, color-mix(in srgb, var(--sc-accent, #ff2a6d) 10%, transparent), transparent 48%),
+      var(--bg-box, #171c2a);
+  }
+
+  .activating-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.16rem 0.56rem;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #fde68a;
+    border: 1px solid rgba(255, 212, 59, 0.55);
+    background: rgba(255, 196, 0, 0.14);
+  }
+
+  .activating-pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #38f29c;
+    box-shadow: 0 0 9px #38f29c;
+    animation: atlas-vote-beat 1.8s ease-in-out infinite;
+  }
+
+  @keyframes atlas-vote-beat {
+    0%,
+    100% {
+      transform: scale(0.85);
+      background: #38f29c;
+      box-shadow: 0 0 6px rgba(56, 242, 156, 0.6);
+    }
+    50% {
+      transform: scale(1.22);
+      background: #ffd43b;
+      box-shadow: 0 0 12px rgba(255, 212, 59, 0.9);
+    }
+  }
+
+  .atlas-voting-note {
+    padding: 0.5rem 0.7rem;
+    border-radius: 6px;
+    border: 1px solid rgba(56, 242, 156, 0.28);
+    background: rgba(56, 242, 156, 0.07);
+    color: var(--ink);
+  }
+
+  .feature-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .feat-tag {
+    font-size: 0.7rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--ink-2);
   }
 
   @media (max-width: 960px) {

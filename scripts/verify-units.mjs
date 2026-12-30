@@ -52,10 +52,13 @@ import {
   normalizeAddressHistoryEntry,
   summarizeAddressActivity
 } from '../src/lib/address.js';
+import { buildQrSvgData, buildQrSvgMarkup } from '../src/lib/qr.js';
+import { encode as encodeRawQr } from 'uqr';
 import {
   computeGrowthState,
   ECOSYSTEM_APPS,
   ECOSYSTEM_HARDWARE,
+  ECOSYSTEM_SIDECHAINS,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   LIVE_TIMELINE_PROGRESS
@@ -907,6 +910,17 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
     'Garner browser extension wallet defined'
   );
   ok(ECOSYSTEM_HARDWARE.some((h) => h.id === 'hw-ttgo-tdisplay'), 'TTGO T-Display hardware defined');
+  ok(
+    ECOSYSTEM_SIDECHAINS.some(
+      (sc) =>
+        sc.id === 'sidechain-sterling' &&
+        sc.name === 'Sterling Scruple' &&
+        sc.status === 'ACTIVATING' &&
+        sc.activation?.stage === 'voting' &&
+        sc.connectsTo.includes('blockchain')
+    ),
+    'Sterling Scruple privacy sidechain defined in activating/voting state'
+  );
 
   const mockEco = {
     nodes: { summary: { totalKnown: 85, reachableCount: 21, countryCount: 9 } },
@@ -922,6 +936,8 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
   ok(atLive.blockchainRadius < atFuture.blockchainRadius, 'L1 sphere continues expanding in future projection');
   eq(atLive.isLive, true, 'LIVE_TIMELINE_PROGRESS reports live state');
   eq(atLive.activeMintCount, 1, 'live state has 1 active mainnet mint');
+  eq(atLive.activeSidechainCount, 1, 'live state has 1 active privacy sidechain (Sterling Scruple)');
+  eq(atGenesis.activeSidechainCount, 0, 'genesis state predates Sterling Scruple sidechain');
   ok(atFuture.activeMintCount > 1, 'future scale projects multi-mint L2');
 }
 
@@ -1143,6 +1159,61 @@ eq(tx22.minersPaid, 3, 'mining payout tx22 counted 3 actual miners paid');
   eq(decodeTransactionHex(cbHex + '00'), null, 'trailing byte rejected');
   eq(decodeTransactionHex('018000'), null, 'non-canonical varint rejected');
   eq(decodeTransactionHex('not-hex'), null, 'non-hex rejected');
+}
+
+// Address QR code SVG generation
+{
+  const sampleHash = 'ab'.repeat(32);
+  const sampleBech32m = formatAddressBech32m('mainnet', 1, sampleHash);
+  const sampleLegacy = formatAddressLegacy(2, sampleHash);
+
+  eq(buildQrSvgData(''), null, 'empty QR input returns null');
+  eq(buildQrSvgData('   '), null, 'whitespace QR input returns null');
+  eq(buildQrSvgData(null), null, 'null QR input returns null');
+  eq(buildQrSvgMarkup(''), null, 'empty QR markup returns null');
+
+  for (const [label, addr] of [
+    ['bech32m mainnet', sampleBech32m],
+    ['legacy multisig', sampleLegacy]
+  ]) {
+    const qr = buildQrSvgData(addr);
+    ok(qr !== null, `buildQrSvgData succeeds for ${label}`);
+    eq(qr.value, addr, `buildQrSvgData preserves exact ${label} string`);
+    eq(qr.border, 4, `buildQrSvgData applies 4-module quiet zone for ${label}`);
+    eq(qr.ecc, 'M', `buildQrSvgData uses M error correction for ${label}`);
+    ok(qr.version >= 4 && qr.size > 33, `QR matrix dimensions plausible for ${label}`);
+    ok(qr.pathData.startsWith('M') && qr.pathData.endsWith('z'), `QR SVG path valid for ${label}`);
+
+    // Reconstruct every dark module from run-length path commands and compare cell-for-cell against uqr.
+    const raw = encodeRawQr(addr, { ecc: 'M', border: 4 });
+    eq(qr.size, raw.size, `QR size matches raw uqr matrix for ${label}`);
+    const grid = Array.from({ length: qr.size }, () => new Array(qr.size).fill(false));
+    const cmdRe = /M(\d+),(\d+)h(\d+)v1h-\3z/g;
+    let matched = '';
+    for (const match of qr.pathData.matchAll(cmdRe)) {
+      matched += match[0];
+      const x0 = Number(match[1]);
+      const y = Number(match[2]);
+      const run = Number(match[3]);
+      for (let x = x0; x < x0 + run; x += 1) {
+        grid[y][x] = true;
+      }
+    }
+    eq(matched.length, qr.pathData.length, `QR path contains only expected run-length spans for ${label}`);
+    let mismatches = 0;
+    for (let y = 0; y < raw.size; y += 1) {
+      for (let x = 0; x < raw.size; x += 1) {
+        if (Boolean(raw.data[y][x]) !== grid[y][x]) mismatches += 1;
+      }
+    }
+    eq(mismatches, 0, `run-length SVG path matches raw QR matrix 100% for ${label}`);
+
+    const svg = buildQrSvgMarkup(addr, { size: 512 });
+    ok(typeof svg === 'string' && svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"'), `standalone SVG header for ${label}`);
+    ok(svg.includes(`viewBox="0 0 ${qr.size} ${qr.size}"`), `standalone SVG viewBox matches for ${label}`);
+    ok(svg.includes(addr), `standalone SVG embeds address title for ${label}`);
+    ok(svg.includes('shape-rendering="crispEdges"'), `standalone SVG uses crispEdges for ${label}`);
+  }
 }
 
 console.log(`unit verification passed (${checks} assertions)`);

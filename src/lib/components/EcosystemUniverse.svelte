@@ -34,6 +34,7 @@
   let layers = $state({
     nodes: true,
     ecash: true,
+    sidechains: true,
     wallets: true,
     mining: true,
     gaming: true,
@@ -163,6 +164,10 @@
     engine?.triggerEcashPulse();
   }
 
+  function triggerZkProof() {
+    engine?.triggerZkProofPulse();
+  }
+
   onMount(async () => {
     if (!browser || !viewportEl) return;
 
@@ -285,6 +290,18 @@
               : 'Pre-launch'}
           </span>
         </button>
+        <button type="button" class="kpi kpi-activating" onclick={() => { selectPreset('sidechains'); handleLabelClick('sidechain-sterling'); }}>
+          <span class="kpi-label">
+            <span class="activating-dot" aria-hidden="true"></span>
+            Privacy L2
+          </span>
+          <strong class="emerald">
+            {growth.sidechainActive ? 'Sterling ZK' : 'Pre-launch'}
+          </strong>
+          <span class="kpi-sub activating-sub">
+            {growth.sidechainActive ? 'Activating · Voting' : 'SIP-0303 Sidechain'}
+          </span>
+        </button>
       </div>
     </div>
 
@@ -293,6 +310,7 @@
         {#each [
           { id: 'overview', label: 'Overview' },
           { id: 'blockchain', label: 'Blockchain' },
+          { id: 'sidechains', label: 'Sterling ZK' },
           { id: 'ecash', label: 'eCash Bank' },
           { id: 'wallets', label: 'Wallets' },
           { id: 'mining', label: 'Miners' },
@@ -314,6 +332,9 @@
       <div class="action-bar glass">
         <button type="button" class="pulse-btn cyan" onclick={triggerBlock} title="Forge a new RandomX block from a miner into the blockchain">
           <span class="pulse-icon">◆</span> Forge Block
+        </button>
+        <button type="button" class="pulse-btn emerald" onclick={triggerZkProof} title="Simulate a Plonky3 FRI STARK shielded proof burst on Sterling Scruple">
+          <span class="pulse-icon">◈</span> ZK Shield
         </button>
         <button type="button" class="pulse-btn violet" onclick={triggerEcash} title="Simulate a SIP-0002 STARK eCash swap & melt">
           <span class="pulse-icon">✦</span> eCash Burst
@@ -361,6 +382,7 @@
         <div class="layer-toggles">
           {#each [
             { key: 'nodes', label: 'P2P Nodes & Gossip', color: '#00ddff' },
+            { key: 'sidechains', label: 'Sterling Scruple (Activating · Voting)', color: '#38f29c' },
             { key: 'ecash', label: 'eCash Bank & Multisig Chain', color: '#c084fc' },
             { key: 'wallets', label: 'Hardware & App Wallets', color: '#38f29c' },
             { key: 'mining', label: 'Mining Rigs & Block Forge', color: '#ff9f00' },
@@ -413,25 +435,33 @@
           <span class="inspector-kind" style="color: {selectedEntity.color};">
             {selectedEntity.kind === 'blockchain'
               ? 'LAYER 1 · CONSENSUS'
-              : selectedEntity.kind === 'mint'
-                ? 'LAYER 2 · FEDERATED ECASH BANK'
-                : selectedEntity.kind === 'multisig'
-                  ? 'L1 ↔ L2 · XSL2 MULTISIG CHAIN'
-                  : selectedEntity.kind === 'guardian'
-                    ? 'GUARDIAN KEY-TOWER · ML-DSA-65'
-                    : selectedEntity.kind === 'wallet'
-                      ? `WALLET · ${WALLET_RAILS[selectedEntity.meta?.wallet?.rail]?.shortLabel?.toUpperCase() || ''}`
-                      : selectedEntity.kind === 'pool'
-                        ? 'MINING POOL RIG · RANDOMX'
-                        : selectedEntity.kind === 'solo'
-                          ? 'SOLO CPU MINERS · RANDOMX'
-                          : selectedEntity.kind === 'future-mint'
-                            ? 'PROJECTED L2 BRANCH BANK'
-                            : selectedEntity.kind === 'app'
-                              ? `ECOSYSTEM · ${(selectedEntity.meta?.app?.category || 'APP').toUpperCase()}`
-                              : selectedEntity.kind === 'hardware'
-                                ? 'PHYSICAL DEVICE · ESP32'
-                                : 'ECOSYSTEM INFRASTRUCTURE'}
+              : selectedEntity.kind === 'sidechain'
+                ? selectedEntity.meta?.sidechain?.status === 'ACTIVATING'
+                  ? 'SIDECHAIN · ACTIVATING (VOTING)'
+                  : 'SIDECHAIN · FULLY SHIELDED ZK-STARK'
+                : selectedEntity.kind === 'zk-bridge'
+                  ? selectedEntity.meta?.sidechain?.status === 'ACTIVATING'
+                    ? 'L1 ↔ SIDECHAIN · SIP-0303 ACTIVATING'
+                    : 'L1 ↔ SIDECHAIN · SIP-0303 VAULTV3'
+                  : selectedEntity.kind === 'mint'
+                    ? 'LAYER 2 · FEDERATED ECASH BANK'
+                    : selectedEntity.kind === 'multisig'
+                      ? 'L1 ↔ L2 · XSL2 MULTISIG CHAIN'
+                      : selectedEntity.kind === 'guardian'
+                        ? 'GUARDIAN KEY-TOWER · ML-DSA-65'
+                        : selectedEntity.kind === 'wallet'
+                          ? `WALLET · ${WALLET_RAILS[selectedEntity.meta?.wallet?.rail]?.shortLabel?.toUpperCase() || ''}`
+                          : selectedEntity.kind === 'pool'
+                            ? 'MINING POOL RIG · RANDOMX'
+                            : selectedEntity.kind === 'solo'
+                              ? 'SOLO CPU MINERS · RANDOMX'
+                              : selectedEntity.kind === 'future-mint'
+                                ? 'PROJECTED L2 BRANCH BANK'
+                                : selectedEntity.kind === 'app'
+                                  ? `ECOSYSTEM · ${(selectedEntity.meta?.app?.category || 'APP').toUpperCase()}`
+                                  : selectedEntity.kind === 'hardware'
+                                    ? 'PHYSICAL DEVICE · ESP32'
+                                    : 'ECOSYSTEM INFRASTRUCTURE'}
           </span>
           <h2>{selectedEntity.name}</h2>
         </div>
@@ -469,6 +499,84 @@
           <div class="inspector-links">
             <a class="cta-link" href={withBase('/analytics')}>Open Network Analytics →</a>
             <a class="cta-link ghost" href={withBase('/blocks')}>Browse Blocks</a>
+          </div>
+
+        {:else if selectedEntity.kind === 'sidechain'}
+          {@const sc = selectedEntity.meta.sidechain}
+          <div class="pill-row">
+            {#if sc.status === 'ACTIVATING'}
+              <div class="activating-pill">
+                <span class="activating-dot" aria-hidden="true"></span>
+                <span>ACTIVATING · VOTING</span>
+              </div>
+            {/if}
+            <div class="rail-pill" style="--rail-c: {sc.color};">
+              <span>{sc.privacyModel || 'Fully Shielded UTXO'}</span>
+            </div>
+          </div>
+          {#if sc.status === 'ACTIVATING'}
+            <div class="voting-banner">
+              <div class="voting-banner-head mono">
+                <span class="activating-dot" aria-hidden="true"></span>
+                <strong>{sc.activation?.statusText || 'Voting in Progress'}</strong>
+                <span class="voting-rpc-tag">RPC PENDING</span>
+              </div>
+              <p class="tiny muted">
+                {sc.activation?.note ||
+                  'SIP-0303 activation voting is currently underway. Live sidechain RPC telemetry will appear here once activated.'}
+              </p>
+            </div>
+          {/if}
+          <p class="inspector-desc">{sc.description}</p>
+          <div class="stat-grid mono">
+            <div class="stat-cell"><span>Status</span><strong class="amber">{sc.status === 'ACTIVATING' ? 'VOTING' : 'ACTIVE'}</strong></div>
+            <div class="stat-cell"><span>RPC Feed</span><strong class="muted">{sc.activation?.rpcConnected ? 'Live' : 'Pending'}</strong></div>
+            <div class="stat-cell"><span>Addresses</span><strong class="emerald">{sc.addressHrp || 'sxsl1…'}</strong></div>
+            <div class="stat-cell"><span>Proof System</span><strong>Plonky3 STARK</strong></div>
+            <div class="stat-cell"><span>Encryption</span><strong>{sc.encryption || 'ML-KEM-512'}</strong></div>
+            <div class="stat-cell"><span>Block Cadence</span><strong>{sc.blockTimeSecs || 60}s / {sc.maxBlockSizeMb || 4} MB</strong></div>
+          </div>
+          {#if sc.features?.length}
+            <div class="mini-section">
+              <div class="mini-title">Zero-Knowledge &amp; Post-Quantum Architecture</div>
+              <div class="feature-tags">
+                {#each sc.features as feat}
+                  <span class="feat-tag">{feat}</span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+          <div class="inspector-links">
+            <button type="button" class="cta-link" onclick={triggerZkProof}>◈ Pulse ZK Proof</button>
+            <button type="button" class="cta-link ghost" onclick={() => handleLabelClick('sterling-bridge')}>Inspect Vault Bridge →</button>
+            {#if sc.url}
+              <a class="cta-link ghost" href={sc.url} target="_blank" rel="noopener noreferrer">Repo ↗</a>
+            {/if}
+          </div>
+
+        {:else if selectedEntity.kind === 'zk-bridge'}
+          {@const sc = selectedEntity.meta.sidechain}
+          {#if sc?.status === 'ACTIVATING'}
+            <div class="activating-pill">
+              <span class="activating-dot" aria-hidden="true"></span>
+              <span>ACTIVATING · VOTING IN PROGRESS</span>
+            </div>
+          {/if}
+          <p class="inspector-desc">
+            Trustless 1:1 peg linking Scruple Layer 1 and <strong>{sc?.name || 'Sterling Scruple'}</strong> via
+            <strong>SIP-0303 VaultV3</strong>: public L1 <code>VaultDeposit</code> coins convert directly into shielded
+            Poseidon2 notes, epochs settle back to L1 with recursive <strong>Plonky3 FRI STARK</strong> validity proofs,
+            and any holder can always exit unilaterally through the permissionless <strong>Forced Escape</strong> hatch.
+          </p>
+          <div class="stat-grid mono">
+            <div class="stat-cell"><span>Activation</span><strong class="amber">{sc?.status === 'ACTIVATING' ? 'Voting' : 'Live'}</strong></div>
+            <div class="stat-cell"><span>Peg Ratio</span><strong class="emerald">1 : 1 XSL</strong></div>
+            <div class="stat-cell"><span>Trust Model</span><strong class="emerald">Zero Custodians</strong></div>
+            <div class="stat-cell"><span>Exit Hatch</span><strong>Forced Escape</strong></div>
+          </div>
+          <div class="inspector-links">
+            <button type="button" class="cta-link ghost" onclick={() => handleLabelClick('blockchain')}>← L1 Blockchain</button>
+            <button type="button" class="cta-link" onclick={() => handleLabelClick('sidechain-sterling')}>Focus Sterling Mask →</button>
           </div>
 
         {:else if selectedEntity.kind === 'mint'}
@@ -800,6 +908,22 @@
     border-color: color-mix(in srgb, var(--chip-accent, #00ddff) 45%, rgba(255, 255, 255, 0.2));
   }
 
+  .label-chip.kind-sidechain {
+    animation: sterling-chip-pulse 2.6s ease-in-out infinite;
+  }
+
+  @keyframes sterling-chip-pulse {
+    0%,
+    100% {
+      border-color: rgba(56, 242, 156, 0.35);
+      box-shadow: 0 0 8px rgba(56, 242, 156, 0.14);
+    }
+    50% {
+      border-color: rgba(255, 212, 59, 0.72);
+      box-shadow: 0 0 18px rgba(56, 242, 156, 0.42);
+    }
+  }
+
   .chip-dot {
     width: 6px;
     height: 6px;
@@ -841,7 +965,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.58rem;
-    max-width: 560px;
+    max-width: 660px;
   }
 
   .hud-title-row {
@@ -895,8 +1019,8 @@
 
   .hud-kpis {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.55rem;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.48rem;
   }
 
   .kpi {
@@ -936,6 +1060,120 @@
 
   .kpi strong.violet {
     color: #c084fc;
+  }
+
+  .kpi strong.emerald {
+    color: #38f29c;
+  }
+
+  .kpi-activating {
+    border-color: rgba(56, 242, 156, 0.28);
+    animation: sterling-kpi-pulse 2.6s ease-in-out infinite;
+  }
+
+  .kpi-activating .kpi-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+  }
+
+  .activating-sub {
+    color: #ffd43b;
+  }
+
+  .activating-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #38f29c;
+    box-shadow: 0 0 10px #38f29c;
+    flex-shrink: 0;
+    animation: activating-dot-beat 1.8s ease-in-out infinite;
+  }
+
+  @keyframes activating-dot-beat {
+    0%,
+    100% {
+      transform: scale(0.85);
+      background: #38f29c;
+      box-shadow: 0 0 6px rgba(56, 242, 156, 0.55);
+    }
+    50% {
+      transform: scale(1.22);
+      background: #ffd43b;
+      box-shadow: 0 0 12px rgba(255, 212, 59, 0.9);
+    }
+  }
+
+  @keyframes sterling-kpi-pulse {
+    0%,
+    100% {
+      border-color: rgba(56, 242, 156, 0.22);
+      background: rgba(56, 242, 156, 0.03);
+    }
+    50% {
+      border-color: rgba(56, 242, 156, 0.55);
+      background: rgba(56, 242, 156, 0.09);
+    }
+  }
+
+  .pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .activating-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    align-self: flex-start;
+    padding: 0.22rem 0.6rem;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #fde68a;
+    border: 1px solid rgba(255, 212, 59, 0.55);
+    background: rgba(255, 196, 0, 0.14);
+    animation: sterling-kpi-pulse 2.4s ease-in-out infinite;
+  }
+
+  .voting-banner {
+    padding: 0.6rem 0.72rem;
+    border-radius: 7px;
+    border: 1px solid rgba(56, 242, 156, 0.34);
+    background: linear-gradient(
+      135deg,
+      rgba(56, 242, 156, 0.1) 0%,
+      rgba(255, 212, 59, 0.08) 100%
+    );
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+  }
+
+  .voting-banner-head {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.72rem;
+    color: var(--ink);
+  }
+
+  .voting-rpc-tag {
+    margin-left: auto;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 0.12rem 0.42rem;
+    border-radius: 4px;
+    background: rgba(255, 212, 59, 0.16);
+    border: 1px solid rgba(255, 212, 59, 0.4);
+    color: #fde68a;
   }
 
   .kpi-sub {
@@ -1007,6 +1245,17 @@
 
   .pulse-btn.cyan:hover {
     background: rgba(0, 221, 255, 0.26);
+    color: #fff;
+  }
+
+  .pulse-btn.emerald {
+    background: rgba(56, 242, 156, 0.16);
+    border-color: rgba(56, 242, 156, 0.42);
+    color: #6ee7b7;
+  }
+
+  .pulse-btn.emerald:hover {
+    background: rgba(56, 242, 156, 0.28);
     color: #fff;
   }
 

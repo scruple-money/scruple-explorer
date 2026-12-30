@@ -8,6 +8,7 @@ import {
   computeGrowthState,
   ECOSYSTEM_APPS,
   ECOSYSTEM_HARDWARE,
+  ECOSYSTEM_SIDECHAINS,
   ECOSYSTEM_WALLETS,
   FALLBACK_MINT,
   FALLBACK_POOLS,
@@ -22,17 +23,20 @@ import {
   buildGuardianSentinel,
   buildMiningPoolRig,
   buildMultisigChainBridge,
-  buildSoloCpuRig
+  buildSoloCpuRig,
+  buildSterlingGuyFawkesMask,
+  buildZkVaultBridge
 } from './cyberModels.js';
 
 const MINT_CENTER = new THREE.Vector3(16.8, 2.0, 0.8);
+const STERLING_CENTER = new THREE.Vector3(-17.8, 3.0, -0.4);
 const MAX_NODE_BEACONS = 340;
 const MAX_GOSSIP_EDGES = 620;
 
 const CAMERA_PRESETS = {
   overview: {
-    position: new THREE.Vector3(3.4, 15.0, 36.8),
-    target: new THREE.Vector3(3.0, -0.3, 0.5)
+    position: new THREE.Vector3(-2.6, 15.8, 45.8),
+    target: new THREE.Vector3(-2.8, 0.3, 0.4)
   },
   blockchain: {
     position: new THREE.Vector3(-4.5, 5.2, 13.8),
@@ -41,6 +45,10 @@ const CAMERA_PRESETS = {
   ecash: {
     position: new THREE.Vector3(19.0, 5.6, 13.4),
     target: MINT_CENTER.clone()
+  },
+  sidechains: {
+    position: new THREE.Vector3(-13.6, 3.6, 11.2),
+    target: new THREE.Vector3(STERLING_CENTER.x, STERLING_CENTER.y + 0.35, STERLING_CENTER.z)
   },
   wallets: {
     position: new THREE.Vector3(2.0, 10.6, 25.5),
@@ -257,6 +265,7 @@ export class EcosystemSceneEngine {
     this.visibility = {
       nodes: true,
       ecash: true,
+      sidechains: true,
       wallets: true,
       mining: true,
       gaming: true,
@@ -283,8 +292,10 @@ export class EcosystemSceneEngine {
     this.elapsed = 0;
     this.blockPulse = 0;
     this.ecashPulse = 0;
+    this.zkPulse = 0;
     this.bftRoundTimer = 0;
     this.autoMineTimer = 1.6; // Launches first forged block shortly after load
+    this.sterlingPulseTimer = 1.1; // Ambient activation/voting pulse ripple
     this.bftSigningSubset = [0, 1, 2, 3];
 
     this.raycaster = new THREE.Raycaster();
@@ -299,6 +310,7 @@ export class EcosystemSceneEngine {
     this.#buildBlockchainSphere();
     this.#buildEcashMintBank();
     this.#buildMultisigChain();
+    this.#buildSidechains();
     this.#buildWalletsAndApps();
     this.#buildMiningForge();
     this.#buildProjectedFutureMints();
@@ -318,8 +330,8 @@ export class EcosystemSceneEngine {
     const isPortrait = width / height < 0.85;
     this.camera = new THREE.PerspectiveCamera(isPortrait ? 56 : 46, width / height, 0.1, 260);
     if (isPortrait) {
-      // Pull back and center between L1 and the Vault Bank so the full ecosystem fits cleanly in portrait
-      this.camera.position.set(7.5, 22.5, 58.0);
+      // Pull back and center between Sterling Scruple, L1, and the eCash Vault Bank
+      this.camera.position.set(0.0, 24.5, 64.0);
     } else {
       this.camera.position.copy(CAMERA_PRESETS.overview.position);
     }
@@ -343,13 +355,40 @@ export class EcosystemSceneEngine {
     bankLight.position.set(MINT_CENTER.x + 2, MINT_CENTER.y + 8, MINT_CENTER.z + 12);
     const forgeLight = new THREE.PointLight('#ff9f00', 34, 70, 1.5);
     forgeLight.position.set(-4, -9, 10);
+    const sterlingKeyLight = new THREE.PointLight('#d8e6f5', 22, 36, 1.45);
+    sterlingKeyLight.position.set(
+      STERLING_CENTER.x + 6.4,
+      STERLING_CENTER.y + 6.8,
+      STERLING_CENTER.z + 9.8
+    );
+    const sterlingRimLight = new THREE.PointLight('#38f29c', 26, 30, 1.45);
+    sterlingRimLight.position.set(
+      STERLING_CENTER.x - 6.2,
+      STERLING_CENTER.y + 2.6,
+      STERLING_CENTER.z - 5.4
+    );
+    const sterlingAccentLight = new THREE.PointLight('#ff2a6d', 11, 22, 1.55);
+    sterlingAccentLight.position.set(
+      STERLING_CENTER.x - 3.0,
+      STERLING_CENTER.y - 5.0,
+      STERLING_CENTER.z + 4.8
+    );
     const fillLight = new THREE.DirectionalLight('#93c5fd', 0.55);
     fillLight.position.set(8, 18, 16);
-    this.scene.add(ambient, keyLight, bankLight, forgeLight, fillLight);
+    this.scene.add(
+      ambient,
+      keyLight,
+      bankLight,
+      forgeLight,
+      sterlingKeyLight,
+      sterlingRimLight,
+      sterlingAccentLight,
+      fillLight
+    );
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     if (isPortrait) {
-      this.controls.target.set(6.5, -0.5, 0.5);
+      this.controls.target.set(-0.5, 0.0, 0.5);
     } else {
       this.controls.target.copy(CAMERA_PRESETS.overview.target);
     }
@@ -460,6 +499,21 @@ export class EcosystemSceneEngine {
       this.l2Aura.position.copy(MINT_CENTER);
       this.l2Aura.scale.set(13, 13, 1);
       this.scene.add(this.l2Aura);
+    }
+
+    const sterlingTex = createGlowTexture('rgba(56, 242, 156, 0.2)', 'rgba(148, 186, 224, 0.05)');
+    if (sterlingTex) {
+      this.sterlingAura = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: sterlingTex,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      this.sterlingAura.position.set(STERLING_CENTER.x, STERLING_CENTER.y, STERLING_CENTER.z - 1.4);
+      this.sterlingAura.scale.set(13.5, 13.5, 1);
+      this.scene.add(this.sterlingAura);
     }
   }
 
@@ -809,6 +863,109 @@ export class EcosystemSceneEngine {
     });
   }
 
+  #buildSidechains() {
+    this.sidechainsLayerGroup = new THREE.Group();
+    this.scene.add(this.sidechainsLayerGroup);
+
+    const sidechains =
+      Array.isArray(this.data?.sidechains) && this.data.sidechains.length > 0
+        ? this.data.sidechains
+        : ECOSYSTEM_SIDECHAINS;
+    const sterling = sidechains.find((s) => s.id === 'sidechain-sterling') ?? sidechains[0];
+    if (!sterling) return;
+    this.sterlingMeta = sterling;
+
+    // Monumental Cyberpunk Guy Fawkes Mask commanding the left flank of the universe
+    this.sterlingGroup = new THREE.Group();
+    this.sterlingGroup.position.copy(STERLING_CENTER);
+    // Angle slightly right toward the viewer & central L1 sphere for a heroic 3/4 portrait
+    this.sterlingGroup.rotation.y = 0.34;
+    this.sidechainsLayerGroup.add(this.sterlingGroup);
+
+    const isActivating = sterling.status === 'ACTIVATING';
+    this.sterlingActivating = isActivating;
+    this.sterlingModel = buildSterlingGuyFawkesMask({
+      silverColor: sterling.silverColor || '#bccad8',
+      neonColor: sterling.color || '#38f29c',
+      crimsonColor: sterling.accentColor || '#ff2a6d',
+      scale: 1.08,
+      activating: isActivating
+    });
+    this.sterlingGroup.add(this.sterlingModel.root);
+
+    this.#registerEntity({
+      id: sterling.id,
+      kind: 'sidechain',
+      name: sterling.name,
+      subtitle: isActivating
+        ? 'Activating · Voting'
+        : 'ZK-STARK Shielded Privacy Sidechain',
+      color: sterling.color || '#38f29c',
+      mesh: this.sterlingModel.hitMesh,
+      group: this.sterlingGroup,
+      labelPriority: 0,
+      meta: { kind: 'sidechain', sidechain: sterling },
+      positionFn: () =>
+        new THREE.Vector3(STERLING_CENTER.x, STERLING_CENTER.y + 3.25, STERLING_CENTER.z)
+    });
+
+    // SIP-0303 Trustless ZK-STARK Vault Bridge linking L1 Blockchain -> Sterling Scruple
+    this.sterlingBridge = buildZkVaultBridge({
+      from: new THREE.Vector3(-this.currentBlockchainRadius * 0.98, 0.3, 0.25),
+      to: new THREE.Vector3(STERLING_CENTER.x + 2.55, STERLING_CENTER.y - 0.12, STERLING_CENTER.z),
+      l1Color: '#00ddff',
+      shieldColor: sterling.color || '#38f29c',
+      silverColor: sterling.silverColor || '#dce6f2',
+      sag: -1.35,
+      showGate: true,
+      activating: isActivating
+    });
+    this.sidechainsLayerGroup.add(this.sterlingBridge.group);
+    this.bridges.push({
+      id: 'bridge-sterling-vault',
+      endpoints: ['blockchain', sterling.id, 'sterling-bridge'],
+      bridge: this.sterlingBridge
+    });
+
+    this.#registerEntity({
+      id: 'sterling-bridge',
+      kind: 'zk-bridge',
+      name: 'SIP-0303 VaultV3 Bridge',
+      subtitle: isActivating
+        ? 'Activating (Voting) · 1:1 Trustless STARK Peg'
+        : '1:1 Trustless STARK Peg · Forced Escape',
+      color: '#38f29c',
+      mesh: this.sterlingBridge.gateHitMesh,
+      group: this.sterlingBridge.gateGroup,
+      labelPriority: 1,
+      meta: { kind: 'zk-bridge', sidechain: sterling },
+      positionFn: () => {
+        const v = new THREE.Vector3();
+        this.sterlingBridge.gateGroup.getWorldPosition(v);
+        v.y += 1.1;
+        return v;
+      }
+    });
+
+    // RandomX Merge-Mining AuxProof tether ascending from the Mining Belt to Sterling Scruple
+    this.sterlingMergeBridge = createEnergyBridge({
+      from: new THREE.Vector3(-10.4, -4.6, 4.4),
+      to: new THREE.Vector3(STERLING_CENTER.x + 1.1, STERLING_CENTER.y - 2.35, STERLING_CENTER.z + 0.4),
+      arcLift: -0.6,
+      color: '#ffd43b',
+      opacity: 0.32,
+      packetCount: 3,
+      packetSpeed: 0.2,
+      packetSize: 0.11
+    });
+    this.sidechainsLayerGroup.add(this.sterlingMergeBridge.group);
+    this.bridges.push({
+      id: 'bridge-sterling-mergemine',
+      endpoints: ['solo-miners', sterling.id],
+      bridge: this.sterlingMergeBridge
+    });
+  }
+
   #buildWalletsAndApps() {
     this.walletsLayerGroup = new THREE.Group();
     this.scene.add(this.walletsLayerGroup);
@@ -916,8 +1073,8 @@ export class EcosystemSceneEngine {
       'scruple-wallet': new THREE.Vector3(-7.4, -2.0, 6.4),
       'scruple-chrome': new THREE.Vector3(-6.4, 6.8, 4.8),
       'scrumple': new THREE.Vector3(5.4, 9.4, 4.0),
-      'garner-wallet': new THREE.Vector3(-11.4, 4.6, 6.8),
-      'garner-extension': new THREE.Vector3(-12.8, 1.6, 5.6)
+      'garner-wallet': new THREE.Vector3(-10.2, 4.8, 7.2),
+      'garner-extension': new THREE.Vector3(-10.8, 0.8, 6.8)
     };
 
     const wallets = Array.isArray(this.data?.wallets) ? this.data.wallets : ECOSYSTEM_WALLETS;
@@ -1429,6 +1586,12 @@ export class EcosystemSceneEngine {
         new THREE.Vector3(MINT_CENTER.x - 2.35, MINT_CENTER.y - 0.15, MINT_CENTER.z)
       );
     }
+    if (this.sterlingBridge) {
+      this.sterlingBridge.setEndpoints(
+        new THREE.Vector3(-radius * 0.98, 0.3, 0.25),
+        new THREE.Vector3(STERLING_CENTER.x + 2.55, STERLING_CENTER.y - 0.12, STERLING_CENTER.z)
+      );
+    }
     for (const fm of this.futureMintEntries) {
       const target = new THREE.Vector3(...fm.fm.offset);
       const dir = target.clone().normalize();
@@ -1446,6 +1609,19 @@ export class EcosystemSceneEngine {
     this.mintGroup.visible = showPrimaryMint;
     this.multisigChain.group.visible = showPrimaryMint;
     if (this.l2Aura) this.l2Aura.visible = showPrimaryMint;
+
+    const showSterling =
+      this.visibility.sidechains &&
+      gs.progress >= (this.sterlingMeta?.launchedAtProgress ?? 0.66);
+    if (this.sidechainsLayerGroup) {
+      this.sidechainsLayerGroup.visible = showSterling;
+    }
+    if (this.sterlingMergeBridge) {
+      this.sterlingMergeBridge.group.visible = showSterling && this.visibility.mining;
+    }
+    if (this.sterlingAura) {
+      this.sterlingAura.visible = showSterling;
+    }
 
     for (const entry of this.futureMintEntries) {
       const show = this.visibility.ecash && gs.progress >= entry.fm.appearAtProgress;
@@ -1500,12 +1676,12 @@ export class EcosystemSceneEngine {
     this.#syncNodesGeometry(this.currentBlockchainRadius, gs.visibleNodeBeacons);
   }
 
-  #spawnShockwave(center, color = '#00ddff', startScale = 1.0, endScale = 9.0) {
+  #spawnShockwave(center, color = '#00ddff', startScale = 1.0, endScale = 9.0, maxOpacity = 0.56, duration = 1.45) {
     const geo = new THREE.RingGeometry(0.96, 1.03, 72);
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(color),
       transparent: true,
-      opacity: 0.62,
+      opacity: maxOpacity,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false
@@ -1518,9 +1694,10 @@ export class EcosystemSceneEngine {
       mesh,
       mat,
       age: 0,
-      duration: 1.45,
+      duration,
       startScale,
-      endScale
+      endScale,
+      maxOpacity
     });
   }
 
@@ -1566,7 +1743,7 @@ export class EcosystemSceneEngine {
     const h = this.container.clientHeight || 640;
     const isPortrait = w / h < 0.85;
     if (isPortrait && presetKey === 'overview') {
-      this.#animateCameraTo(new THREE.Vector3(7.5, 22.5, 58.0), new THREE.Vector3(6.5, -0.5, 0.5), 850);
+      this.#animateCameraTo(new THREE.Vector3(0.0, 24.5, 64.0), new THREE.Vector3(-0.5, 0.0, 0.5), 850);
       return;
     }
     this.#animateCameraTo(preset.position, preset.target, 850);
@@ -1583,12 +1760,16 @@ export class EcosystemSceneEngine {
       this.focusPreset('ecash');
       return;
     }
+    if (entry.id === 'sidechain-sterling') {
+      this.focusPreset('sidechains');
+      return;
+    }
     const center = new THREE.Vector3();
     (entry.group || entry.mesh).getWorldPosition(center);
     const dir = this.camera.position.clone().sub(center).normalize();
     if (dir.lengthSq() < 0.01) dir.set(0.3, 0.4, 0.85).normalize();
     const dist =
-      entry.kind === 'guardian' || entry.kind === 'multisig'
+      entry.kind === 'guardian' || entry.kind === 'multisig' || entry.kind === 'zk-bridge'
         ? 8.0
         : entry.kind === 'pool'
           ? 9.5
@@ -1613,6 +1794,13 @@ export class EcosystemSceneEngine {
     this.ecashPulse = 1.0;
     this.#spawnShockwave(MINT_CENTER, '#c084fc', 2.4, 7.6);
     this.#spawnShockwave(MINT_CENTER, '#38f29c', 1.8, 5.8);
+  }
+
+  triggerZkProofPulse() {
+    this.zkPulse = 1.0;
+    this.#spawnShockwave(STERLING_CENTER, '#38f29c', 2.4, 8.4);
+    this.#spawnShockwave(STERLING_CENTER, '#dce6f2', 1.7, 6.2);
+    this.#spawnShockwave(STERLING_CENTER, '#ff2a6d', 1.2, 4.4);
   }
 
   updateLiveData(nextData) {
@@ -1809,8 +1997,28 @@ export class EcosystemSceneEngine {
       // 2. Pulse decay
       if (this.blockPulse > 0.001) this.blockPulse = Math.max(0, this.blockPulse - dt * 0.9);
       if (this.ecashPulse > 0.001) this.ecashPulse = Math.max(0, this.ecashPulse - dt * 0.9);
+      if (this.zkPulse > 0.001) this.zkPulse = Math.max(0, this.zkPulse - dt * 0.85);
       this.blockchainFresnelMat.uniforms.uTime.value = this.elapsed;
       this.blockchainFresnelMat.uniforms.uPulse.value = this.blockPulse;
+
+      // 2b. Animate Sterling Scruple Cyberpunk Guy Fawkes Mask, Activation Heartbeat & Ambient Ripples
+      if (this.sterlingModel && this.sidechainsLayerGroup?.visible) {
+        this.sterlingModel.update(this.elapsed, dt * speedMult, this.zkPulse);
+      }
+      if (this.sterlingAura && this.sterlingAura.visible) {
+        const beat = this.sterlingActivating ? 0.5 - 0.5 * Math.cos(this.elapsed * 2.4) : 0.35;
+        const sc = 12.2 + beat * 4.8 + this.zkPulse * 3.4;
+        this.sterlingAura.scale.set(sc, sc, 1);
+        this.sterlingAura.material.opacity = this.sterlingActivating ? 0.52 + beat * 0.48 : 0.85;
+      }
+      if (this.sterlingActivating && !this.reducedMotion && this.sidechainsLayerGroup?.visible) {
+        this.sterlingPulseTimer -= dt;
+        if (this.sterlingPulseTimer <= 0) {
+          this.sterlingPulseTimer = 2.62;
+          this.#spawnShockwave(STERLING_CENTER, '#38f29c', 2.55, 5.8, 0.28, 1.85);
+          this.#spawnShockwave(STERLING_CENTER, '#ffd43b', 2.95, 4.7, 0.16, 1.35);
+        }
+      }
 
       // 3. Animate Cyberpunk Vault Bank + 5 Guardian Key-Towers + 4-of-5 BFT Consensus
       if (this.bankModel) {
@@ -1946,13 +2154,16 @@ export class EcosystemSceneEngine {
         }
       }
 
-      // 7. Animate Multisig Chain + all Energy Bridges
-      const boost = 1 + this.blockPulse * 1.4 + this.ecashPulse * 1.4;
+      // 7. Animate Multisig Chain, SIP-0303 ZK Vault Bridge + all Energy Bridges
+      const boost = 1 + this.blockPulse * 1.4 + this.ecashPulse * 1.4 + this.zkPulse * 1.6;
       if (this.multisigChain && this.multisigChain.group.visible) {
         this.multisigChain.update(this.elapsed, boost, this.bftSigningSubset);
       }
+      if (this.sterlingBridge && this.sidechainsLayerGroup?.visible) {
+        this.sterlingBridge.update(this.elapsed, 1 + this.zkPulse * 2.0 + this.blockPulse * 0.8);
+      }
       for (const item of this.bridges) {
-        if (item.bridge === this.multisigChain) continue;
+        if (item.bridge === this.multisigChain || item.bridge === this.sterlingBridge) continue;
         if (item.bridge.group.visible) {
           item.bridge.update(this.elapsed, boost);
         }
@@ -1967,7 +2178,7 @@ export class EcosystemSceneEngine {
         const sc = sw.startScale + (sw.endScale - sw.startScale) * eased;
         sw.mesh.scale.setScalar(sc);
         sw.mesh.lookAt(this.camera.position);
-        sw.mat.opacity = (1 - p) * 0.56;
+        sw.mat.opacity = (1 - p) * (sw.maxOpacity ?? 0.56);
         if (p >= 1) {
           this.scene.remove(sw.mesh);
           sw.mesh.geometry.dispose();

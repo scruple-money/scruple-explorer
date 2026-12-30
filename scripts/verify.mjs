@@ -289,7 +289,7 @@ async function runPages(origin) {
   assert(addressPage.status === 200, `GET /address returned ${addressPage.status}`);
   assertIncludes(
     addressPage.text,
-    ['Mature balance', 'Immature balance', 'Unspent outputs', 'Transaction history'],
+    ['Mature balance', 'Immature balance', 'Unspent outputs', 'Transaction history', 'QR code for address'],
     'address page'
   );
   assertNoCookie(addressPage.text, 'address page');
